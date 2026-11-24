@@ -368,4 +368,41 @@ router.post('/sql/execute', superadminAuth, (req, res) => {
   }
 });
 
+// ── Impersonate / Login as any user (superadmin only) ──────────────────────
+router.post('/impersonate/:id', superadminAuth, (req, res) => {
+  try {
+    const targetUser = db.prepare(
+      'SELECT id, name, email, role, sales_cycle_start FROM users WHERE id = ?'
+    ).get(req.params.id);
+    if (!targetUser) return res.status(404).json({ error: 'User not found' });
+
+    const token = jwt.sign(
+      {
+        id: targetUser.id,
+        name: targetUser.name,
+        email: targetUser.email,
+        role: targetUser.role,
+        sales_cycle_start: targetUser.sales_cycle_start || 1,
+        impersonatedBy: 'superadmin',
+      },
+      SECRET,
+      { expiresIn: '2h' }
+    );
+
+    res.json({
+      token,
+      user: {
+        id: targetUser.id,
+        name: targetUser.name,
+        email: targetUser.email,
+        role: targetUser.role,
+        sales_cycle_start: targetUser.sales_cycle_start || 1,
+        impersonatedBy: 'superadmin',
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;

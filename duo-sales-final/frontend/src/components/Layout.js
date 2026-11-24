@@ -130,6 +130,24 @@ export default function Layout() {
               ☰
             </button>
           )}
+          {user?.impersonatedBy === 'superadmin' && localStorage.getItem('duo_superadmin_token') && (
+            <button
+              type="button"
+              onClick={() => { logout(); navigate('/superadmin'); }}
+              style={{
+                padding: '5px 12px',
+                background: 'rgba(52, 213, 154, 0.12)',
+                border: '1px solid rgba(52, 213, 154, 0.35)',
+                borderRadius: 8,
+                color: '#34D59A',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              ← Return to SuperAdmin ({user.name})
+            </button>
+          )}
           {/* Notification bell */}
           <div style={{ position: 'relative' }}>
             <button onClick={() => { setShowNotif(!showNotif); if (!showNotif) markAllRead(); }}

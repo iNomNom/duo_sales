@@ -1,29 +1,37 @@
-// Note card: Google Keep-style card with pin, color, reminder, archive and
-// trash actions, search highlighting and full drag-and-drop support.
-// Memoized — only re-renders when its note (or query/collection) changes.
-//
-// Exports:
-//   CardShell — pure presentational card (used by the grid and the drag overlay)
-//   NoteCard  — sortable wrapper around CardShell
-import React, { memo, useCallback, useState } from 'react';
+// Note card: Google Keep-style card with word-wrapping, rich preview,
+// search match highlighting, clickable "jump to match" snippets, and DnD.
+import React, { memo, useCallback, useMemo, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import Icon from './icons';
+import {
+  Archive,
+  ArchiveRestore,
+  GripHorizontal,
+  Palette,
+  Pin,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import NoteColorPicker from './NoteColorPicker';
 import {
   NOTE_COLORS, CARD_TEXT, CARD_MUTED, RADIUS, iconBtn, iconBtnHover,
 } from './notesTheme';
 import {
-  formatEdited, highlightSegments,
+  extractMatchSnippets,
+  formatEdited,
+  highlightHtml,
+  highlightSegments,
+  noteToCardHtml,
 } from './notesUtils';
 
-function Highlighted({ text, query }) {
+function HighlightedText({ text, query }) {
   if (!query) return <>{text}</>;
   return (
     <>
       {highlightSegments(text, query).map((seg, i) => (
         seg.hit
-          ? <span key={i} style={{ background: 'rgba(255, 213, 79, 0.28)', borderRadius: 2 }}>{seg.text}</span>
+          ? <mark key={i} className="duo-search-hit">{seg.text}</mark>
           : <span key={i}>{seg.text}</span>
       ))}
     </>
@@ -33,21 +41,39 @@ function Highlighted({ text, query }) {
 export function CardShell({
   note, query = '', view = 'grid', collection = 'notes',
   onOpen, onPin, onColor, onArchive, onTrash, onRestore, onDeleteForever,
-  // drag plumbing (absent in the drag overlay clone)
   setNodeRef, dragAttributes, dragPointerListeners, dragHandleListeners, isDragging,
   interactive = true, style,
 }) {
-  const [menu, setMenu] = useState(null); // 'color' | null
+  const [menu, setMenu] = useState(null);
   const color = NOTE_COLORS[note.color] || NOTE_COLORS.default;
   const title = (note.title || '').trim();
-  const body = note.body || '';
   const draggable = !!dragPointerListeners;
+
+  const previewHtml = useMemo(() => {
+    const html = noteToCardHtml(note);
+    if (!html) return '';
+    return query ? highlightHtml(html, query) : html;
+  }, [note, query]);
+
+  const matchInfo = useMemo(() => {
+    if (!query || !query.trim()) return { snippets: [], totalBodyMatches: 0, totalTitleMatches: 0 };
+    return extractMatchSnippets(note, query, { maxSnippets: 3, contextChars: 24 });
+  }, [note, query]);
 
   const open = useCallback((e) => {
     if (isDragging) return;
-    if (e && e.target && e.target.closest && e.target.closest('button')) return;
-    onOpen(note.id);
-  }, [isDragging, note.id, onOpen]);
+    if (e && e.target && e.target.closest && e.target.closest('button, a')) return;
+    if (query && query.trim()) {
+      const hasBodyHit = matchInfo.totalBodyMatches > 0;
+      onOpen(note.id, {
+        query: query.trim(),
+        location: hasBodyHit ? 'body' : 'title',
+        occurrenceIndex: 0,
+      });
+    } else {
+      onOpen(note.id, null);
+    }
+  }, [isDragging, note.id, onOpen, query, matchInfo.totalBodyMatches]);
 
   const onKeyDown = useCallback((e) => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -59,7 +85,7 @@ export function CardShell({
   const btnHover = e => { Object.assign(e.currentTarget.style, iconBtnHover); };
   const btnOut = e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = CARD_MUTED; };
 
-  const previewMax = view === 'grid' ? 350 : 80;
+  const previewMax = view === 'grid' ? 280 : 110;
 
   return (
     <div
@@ -68,7 +94,7 @@ export function CardShell({
       {...(interactive ? dragAttributes || {} : {})}
       role="button"
       tabIndex={interactive ? 0 : -1}
-      aria-label={`Open note ${title || body.slice(0, 40) || '(untitled)'}`}
+      aria-label={`Open note ${title || (note.body || '').slice(0, 40) || '(untitled)'}`}
       data-id={note.id}
       data-dragging={isDragging || undefined}
       onClick={interactive ? open : undefined}
@@ -80,11 +106,11 @@ export function CardShell({
         borderRadius: RADIUS,
         border: '1px solid var(--border2)',
         padding: '12px 12px 6px',
-        cursor: draggable ? 'grab' : 'default',
+        cursor: draggable ? 'grab' : 'pointer',
         userSelect: 'none',
         WebkitUserSelect: 'none',
         transform: (style && style.transform) || undefined,
-        transition: (style && style.transition) || 'box-shadow 0.15s ease',
+        transition: (style && style.transition) || 'box-shadow 0.15s ease, border-color 0.15s ease',
         boxShadow: isDragging ? '0 8px 24px rgba(0,0,0,0.4)' : 'none',
         position: 'relative',
         minHeight: 100,
@@ -93,14 +119,21 @@ export function CardShell({
         outlineOffset: 2,
       }}
     >
-      {(title || note.isPinned) && (
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginBottom: body ? 4 : 8 }}>
-          <div style={{
-            flex: 1, fontSize: 14, fontWeight: 600, lineHeight: 1.4,
-            wordBreak: 'break-word', whiteSpace: 'pre-wrap',
-          }}>
-            <Highlighted text={title} query={query} />
+      {(title || note.isPinned || dragHandleListeners) && (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginBottom: previewHtml ? 6 : 8 }}>
+          <div
+            className="note-wrap-text"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 14,
+              fontWeight: 600,
+              lineHeight: 1.4,
+            }}
+          >
+            {title ? <HighlightedText text={title} query={query} /> : null}
           </div>
+
           {dragHandleListeners && (
             <button
               type="button"
@@ -108,13 +141,14 @@ export function CardShell({
               aria-label="Reorder note. Press space to pick up, arrow keys to move, space to drop."
               title="Drag to reorder"
               onClick={e => e.stopPropagation()}
-              style={{ ...iconBtn, cursor: 'grab', color: 'transparent', width: 24, height: 24 }}
-              onMouseEnter={e => { e.currentTarget.style.color = 'rgba(232,234,240,0.4)'; }}
-              onMouseLeave={e => { e.currentTarget.style.color = 'transparent'; }}
+              style={{ ...iconBtn, cursor: 'grab', color: 'rgba(232,234,240,0.32)', width: 24, height: 24 }}
+              onMouseEnter={e => { e.currentTarget.style.color = 'rgba(232,234,240,0.75)'; }}
+              onMouseLeave={e => { e.currentTarget.style.color = 'rgba(232,234,240,0.32)'; }}
             >
-              <Icon name="drag" size={18} />
+              <GripHorizontal size={15} />
             </button>
           )}
+
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); onPin(note.id, !note.isPinned); }}
@@ -125,45 +159,98 @@ export function CardShell({
             onMouseEnter={btnHover}
             onMouseLeave={btnOut}
           >
-            <Icon name={note.isPinned ? 'pinFilled' : 'pin'} size={17} />
+            <Pin size={15} fill={note.isPinned ? 'currentColor' : 'none'} />
           </button>
         </div>
       )}
 
-      {body && (
-        <div style={{
-          fontSize: 13, lineHeight: '20px', whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word', maxHeight: previewMax, overflow: 'hidden',
-          marginBottom: 6, display: '-webkit-box', WebkitLineClamp: view === 'grid' ? 10 : 3,
-          WebkitBoxOrient: 'vertical',
-        }}>
-          <Highlighted text={body} query={query} />
+      {previewHtml ? (
+        <div
+          className="note-preview note-wrap-text"
+          style={{
+            maxHeight: previewMax,
+            overflow: 'hidden',
+            marginBottom: 6,
+            maskImage: 'linear-gradient(180deg, #000 84%, transparent 100%)',
+            WebkitMaskImage: 'linear-gradient(180deg, #000 84%, transparent 100%)',
+          }}
+          dangerouslySetInnerHTML={{ __html: previewHtml }}
+        />
+      ) : !title ? (
+        <div style={{ fontSize: 13, color: CARD_MUTED, fontStyle: 'italic', padding: '8px 0 12px' }}>
+          Empty note
+        </div>
+      ) : null}
+
+      {interactive && query && matchInfo.snippets.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            margin: '6px 0 8px',
+            paddingTop: 6,
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--accent)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span>
+              {matchInfo.totalBodyMatches} {matchInfo.totalBodyMatches === 1 ? 'match' : 'matches'} in note — click to jump
+            </span>
+          </div>
+          {matchInfo.snippets.map((snip) => (
+            <button
+              key={snip.key}
+              type="button"
+              className="duo-match-pill note-wrap-text"
+              aria-label={`Jump to match ${snip.occurrenceIndex + 1}: ${snip.prefix}${snip.match}${snip.suffix}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(note.id, {
+                  query: query.trim(),
+                  location: 'body',
+                  occurrenceIndex: snip.occurrenceIndex,
+                });
+              }}
+              title="Open note and scroll to this match"
+            >
+              <Search size={11} style={{ flexShrink: 0, color: 'var(--accent)', alignSelf: 'center' }} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                {snip.prefix}
+                <mark className="duo-search-hit">{snip.match}</mark>
+                {snip.suffix}
+              </span>
+            </button>
+          ))}
+          {matchInfo.totalBodyMatches > matchInfo.snippets.length && (
+            <div style={{ fontSize: 10.5, color: CARD_MUTED, paddingLeft: 4 }}>
+              +{matchInfo.totalBodyMatches - matchInfo.snippets.length} more inside note…
+            </div>
+          )}
         </div>
       )}
-      {!title && !body && (
-        <div style={{ fontSize: 13, color: CARD_MUTED, fontStyle: 'italic', padding: '8px 0 12px' }}>Empty note</div>
-      )}
 
-      {(view === 'list' || body || title) && (
+      {(view === 'list' || previewHtml || title) && (
         <div style={{ fontSize: 10.5, color: CARD_MUTED, margin: '2px 0 6px' }}>
           {formatEdited(note.updatedAt)}
         </div>
       )}
 
-      <div className="card-actions" style={{
-        display: 'flex', alignItems: 'center', gap: 2,
-      }}>
+      <div className="card-actions" style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
         {collection !== 'trash' && (
           <>
             <div style={{ position: 'relative' }}>
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); setMenu(menu === 'color' ? null : 'color'); }}
-                aria-label="Background color options" aria-expanded={menu === 'color'}
-                title="Background options" style={iconBtn}
-                onMouseEnter={btnHover} onMouseLeave={btnOut}
+                aria-label="Background color options"
+                aria-expanded={menu === 'color'}
+                title="Background options"
+                style={iconBtn}
+                onMouseEnter={btnHover}
+                onMouseLeave={btnOut}
               >
-                <Icon name="palette" size={17} />
+                <Palette size={16} />
               </button>
               {menu === 'color' && (
                 <NoteColorPicker
@@ -178,29 +265,38 @@ export function CardShell({
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onArchive(note.id, false); }}
-                aria-label="Unarchive note" title="Unarchive" style={iconBtn}
-                onMouseEnter={btnHover} onMouseLeave={btnOut}
+                aria-label="Unarchive note"
+                title="Unarchive"
+                style={iconBtn}
+                onMouseEnter={btnHover}
+                onMouseLeave={btnOut}
               >
-                <Icon name="archiveOut" size={17} />
+                <ArchiveRestore size={16} />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onArchive(note.id, true); }}
-                aria-label="Archive note" title="Archive" style={iconBtn}
-                onMouseEnter={btnHover} onMouseLeave={btnOut}
+                aria-label="Archive note"
+                title="Archive"
+                style={iconBtn}
+                onMouseEnter={btnHover}
+                onMouseLeave={btnOut}
               >
-                <Icon name="archive" size={17} />
+                <Archive size={16} />
               </button>
             )}
 
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onTrash(note.id); }}
-              aria-label="Delete note" title="Delete" style={iconBtn}
-              onMouseEnter={btnHover} onMouseLeave={btnOut}
+              aria-label="Delete note"
+              title="Delete"
+              style={iconBtn}
+              onMouseEnter={btnHover}
+              onMouseLeave={btnOut}
             >
-              <Icon name="trash" size={17} />
+              <Trash2 size={16} />
             </button>
           </>
         )}
@@ -210,18 +306,24 @@ export function CardShell({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onRestore(note.id); }}
-              aria-label="Restore note from trash" title="Restore" style={iconBtn}
-              onMouseEnter={btnHover} onMouseLeave={btnOut}
+              aria-label="Restore note from trash"
+              title="Restore"
+              style={iconBtn}
+              onMouseEnter={btnHover}
+              onMouseLeave={btnOut}
             >
-              <Icon name="restore" size={17} />
+              <RotateCcw size={16} />
             </button>
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onDeleteForever(note.id); }}
-              aria-label="Delete note forever" title="Delete forever" style={{ ...iconBtn, color: 'rgba(248,113,113,0.75)' }}
-              onMouseEnter={btnHover} onMouseLeave={btnOut}
+              aria-label="Delete note forever"
+              title="Delete forever"
+              style={{ ...iconBtn, color: 'rgba(248,113,113,0.8)' }}
+              onMouseEnter={btnHover}
+              onMouseLeave={btnOut}
             >
-              <Icon name="trashForever" size={17} />
+              <Trash2 size={16} />
             </button>
           </>
         )}

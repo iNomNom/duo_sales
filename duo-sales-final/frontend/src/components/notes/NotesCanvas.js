@@ -1,9 +1,5 @@
 // Notes canvas: responsive masonry grid + list layouts with Pinned/Others
 // sections and full drag-and-drop reordering (mouse, touch and keyboard).
-//
-// Ordering model: one flattened order per section (pinned / others).
-// Columns are a rendering detail derived from that order; drag operations
-// reorder the flattened arrays and are persisted on drop.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext, DragOverlay, PointerSensor, TouchSensor, KeyboardSensor,
@@ -23,7 +19,9 @@ function SectionDroppable({ id, children }) {
     <div
       ref={setNodeRef}
       style={{
-        minHeight: 8, borderRadius: 8, transition: 'background 0.12s',
+        minHeight: 8,
+        borderRadius: 8,
+        transition: 'background 0.12s',
         background: isOver ? 'rgba(79,142,247,0.05)' : 'transparent',
       }}
     >
@@ -81,22 +79,21 @@ function ListRows({ ids, notesById, query, collection, draggable, handlers }) {
 }
 
 export default function NotesCanvas({
-  notes,               // collection-filtered, sorted (pinned first for the Notes view)
-  view,                // 'grid' | 'list'
+  notes,
+  view,
   collection,
   query,
-  draggable,           // DnD enabled (main Notes collection only)
+  draggable,
   handlers,
-  onCommitOrder,       // (pinnedIds, otherIds) => void
+  onCommitOrder,
 }) {
   const containerRef = useRef(null);
   const [width, setWidth] = useState(0);
-  const [drag, setDrag] = useState(null); // { activeId, pinned, others, changed }
+  const [drag, setDrag] = useState(null);
   const [overlayWidth, setOverlayWidth] = useState(280);
 
   const cols = view === 'grid' ? columnsForWidth(width, MIN_CARD_WIDTH) : 1;
 
-  // Measure canvas width → drives the column count (responsive masonry).
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -191,21 +188,35 @@ export default function NotesCanvas({
     <SortableContext items={ids} strategy={strategy}>
       {view === 'grid' ? (
         <MasonryColumns
-          ids={ids} notesById={notesById} cols={cols} width={width}
-          query={query} collection={collection} draggable={draggable} handlers={handlers}
+          ids={ids}
+          notesById={notesById}
+          cols={cols}
+          width={width}
+          query={query}
+          collection={collection}
+          draggable={draggable}
+          handlers={handlers}
         />
       ) : (
         <ListRows
-          ids={ids} notesById={notesById} query={query}
-          collection={collection} draggable={draggable} handlers={handlers}
+          ids={ids}
+          notesById={notesById}
+          query={query}
+          collection={collection}
+          draggable={draggable}
+          handlers={handlers}
         />
       )}
     </SortableContext>
   );
 
   const label = {
-    fontSize: 11, fontWeight: 600, letterSpacing: 0.8, color: 'var(--muted)',
-    textTransform: 'uppercase', margin: '2px 0 10px 2px',
+    fontSize: 11,
+    fontWeight: 600,
+    letterSpacing: 0.8,
+    color: 'var(--muted)',
+    textTransform: 'uppercase',
+    margin: '2px 0 10px 2px',
   };
 
   return (
@@ -240,6 +251,7 @@ export default function NotesCanvas({
             <div style={{ width: overlayWidth, opacity: 0.95, pointerEvents: 'none', transform: 'rotate(1.5deg)' }}>
               <CardShell
                 note={notesById[drag.activeId]}
+                query={query}
                 view={view}
                 collection={collection}
                 interactive={false}

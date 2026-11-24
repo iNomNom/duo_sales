@@ -1,12 +1,12 @@
 // Notes state store: single source of truth for all notes, with optimistic
 // updates, per-note debounced autosave, stale-response protection and
-// last-resort flushes. Derived collections are computed by consumers from
-// the flat map — never duplicated in state.
+// last-resort flushes. Supports both rich contentHtml and legacy plain-text body.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import {
   fetchNotes, createNoteApi, updateNoteApi, reorderApi, deleteNoteApi,
   emptyTrashApi, updateNoteKeepalive,
 } from './notesApi';
+import { hasStructuralContent } from './notesUtils';
 
 const AUTOSAVE_DELAY = 600;
 const SAVED_FLASH_MS = 1600;
@@ -65,11 +65,10 @@ function readToken() {
 export default function useNotes() {
   const [state, dispatch] = useReducer(reducer, initial);
 
-  // Autosave machinery lives in refs — never in render state.
   const notesRef = useRef({});
   notesRef.current = state.notes;
-  const pendingRef = useRef({});        // id -> { patch, timer }  (queued edits)
-  const inflightRef = useRef({});       // id -> Promise (in-flight PUT)
+  const pendingRef = useRef({});        // id -> { patch, timer }
+  const inflightRef = useRef({});       // id -> Promise
   const sentFieldsRef = useRef({});     // id -> Set(fields sent, not yet applied)
   const creatingRef = useRef(null);     // draft creation promise (single POST)
   const mountedRef = useRef(true);
@@ -90,7 +89,6 @@ export default function useNotes() {
 
   useEffect(() => { load(); }, [load]);
 
-  // ── Core flush: send the newest accumulated patch for one note ───────────
   const flushNote = useCallback((id, { keepalive = false } = {}) => {
     const pending = pendingRef.current[id];
     if (!pending || inflightRef.current[id]) return inflightRef.current[id];
@@ -114,8 +112,6 @@ export default function useNotes() {
     const promise = Promise.resolve(request)
       .then(serverNote => {
         if (!mountedRef.current || !serverNote || !serverNote.id) return;
-        // Merge the server copy, but never clobber fields that were edited
-        // (and are still being sent) after this request started.
         const sent = sentFieldsRef.current[id] || new Set();
         const merged = { ...serverNote };
         sent.forEach(k => { delete merged[k]; });
@@ -130,8 +126,6 @@ export default function useNotes() {
       .catch(err => {
         if (!mountedRef.current) return;
         if (err && err.response && err.response.status === 409) {
-          // Another writer saved in between → adopt the server copy for
-          // fields the user is not actively editing.
           const serverNote = err.response.data && err.response.data.note;
           if (serverNote) {
             const merged = { ...serverNote };
@@ -145,14 +139,13 @@ export default function useNotes() {
       })
       .finally(() => {
         delete inflightRef.current[id];
-        if (pendingRef.current[id]) flushNote(id); // edits queued mid-flight
+        if (pendingRef.current[id]) flushNote(id);
       });
 
     inflightRef.current[id] = promise;
     return promise;
   }, []);
 
-  // ── Public: schedule a debounced autosave for an existing note ───────────
   const saveNote = useCallback((id, patch, { immediate = false } = {}) => {
     dispatch({ type: 'PATCH', id, patch, saving: true });
     const existing = pendingRef.current[id] || { patch: {} };
@@ -167,19 +160,28 @@ export default function useNotes() {
     }
   }, [flushNote]);
 
-  // ── Public: autosave the editor draft (create-on-first-content) ──────────
-  // Guarantees a single POST even when autosave and close fire together.
   const saveDraft = useCallback((draft, { immediate = false, onCreated } = {}) => {
-    const meaningful = (draft.title || '').trim() !== '' || (draft.body || '').trim() !== '' ||
-      (draft.color && draft.color !== 'default') || !!draft.isPinned;
+    const titleStr = draft.title || '';
+    const bodyStr = draft.body || '';
+    const htmlStr = draft.contentHtml || '';
+    const meaningful =
+      titleStr.trim() !== '' ||
+      bodyStr.trim() !== '' ||
+      hasStructuralContent(htmlStr) ||
+      (draft.color && draft.color !== 'default') ||
+      !!draft.isPinned;
     const isTemp = typeof draft.id !== 'number';
 
+    const payload = {
+      title: titleStr,
+      body: bodyStr,
+      contentHtml: htmlStr,
+      color: draft.color || 'default',
+      isPinned: !!draft.isPinned,
+    };
+
     if (isTemp) {
-      if (!meaningful) return Promise.resolve(null); // never create empty notes
-      const payload = {
-        title: draft.title || '', body: draft.body || '', color: draft.color || 'default',
-        isPinned: !!draft.isPinned,
-      };
+      if (!meaningful) return Promise.resolve(null);
       const run = () => createNoteApi(payload)
         .then(created => {
           if (mountedRef.current) {
@@ -198,15 +200,10 @@ export default function useNotes() {
       if (!creatingRef.current) {
         creatingRef.current = run().finally(() => { creatingRef.current = null; });
       } else if (immediate) {
-        // Close while creation is still in flight → chain the newest draft
-        // content as an immediate update; still exactly one POST (no duplicates).
         const chained = creatingRef.current
           .then(created => {
             if (!created) return null;
-            saveNote(created.id, {
-              title: draft.title || '', body: draft.body || '', color: draft.color || 'default',
-              isPinned: !!draft.isPinned,
-            }, { immediate: true });
+            saveNote(created.id, payload, { immediate: true });
             return created;
           })
           .catch(() => {})
@@ -216,20 +213,14 @@ export default function useNotes() {
       return creatingRef.current;
     }
 
-    // Existing note → normal autosave path.
-    saveNote(draft.id, {
-      title: draft.title || '', body: draft.body || '', color: draft.color || 'default',
-      isPinned: !!draft.isPinned,
-    }, { immediate });
+    saveNote(draft.id, payload, { immediate });
     return Promise.resolve(null);
   }, [saveNote]);
 
-  // Wait until a pending draft creation settles (editor close).
   const awaitDraft = useCallback(async () => {
     if (creatingRef.current) { try { await creatingRef.current; } catch {} }
   }, []);
 
-  // ── One-shot mutations with optimistic UI + rollback on failure ──────────
   const mutateNote = useCallback(async (id, patch) => {
     const prev = notesRef.current[id];
     dispatch({ type: 'PATCH', id, patch });
@@ -282,7 +273,6 @@ export default function useNotes() {
     }
   }, []);
 
-  // ── Drag-and-drop persistence ─────────────────────────────────────────────
   const commitOrder = useCallback((pinnedIds, otherIds) => {
     const entries = [];
     pinnedIds.forEach((id, i) => entries.push({ id, sortOrder: (i + 1) * 10, isPinned: true }));
@@ -301,13 +291,10 @@ export default function useNotes() {
       });
   }, [load]);
 
-  // Flush everything pending (editor close / tab hidden / unload).
   const flushAll = useCallback(({ keepalive = false } = {}) => {
     Object.keys(pendingRef.current).forEach(id => flushNote(id, { keepalive }));
   }, [flushNote]);
 
-  // Flush when the tab is hidden; keepalive on final unload so pending
-  // edits are not silently discarded.
   useEffect(() => {
     const onVisibility = () => { if (document.visibilityState === 'hidden') flushAll(); };
     const onPageHide = () => flushAll({ keepalive: true });

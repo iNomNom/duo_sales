@@ -1,38 +1,55 @@
-# Notes Feature (Google Keep–style)
+# Notes Feature (Google Keep–style Rich Notes)
 
-A plain-text notes feature embedded in the Duo Sales platform, closely modeled
-on Google Keep's layout, interactions and behavior. It is reachable at
-**/notes** via the “Notes” item in the app sidebar.
+A theme-matched rich-text and checklist notes feature embedded in the Duo Sales
+platform, powered by **TipTap v2 (ProseMirror)**, **`prosemirror-search`**,
+**`DOMPurify`**, **`lucide-react`**, and **`@dnd-kit`**. Reachable at **/notes**
+via the “Notes” item in the app sidebar.
 
-## Scope
+## Capabilities & Libraries
 
-Plain text only: title (optional), body (optional), background color, pin,
-archive, trash, manual ordering. No checklists,
-images, drawings, or attachments by design.
+- **Rich text & checklists (`@tiptap/react`, `@tiptap/starter-kit`, `TaskList`, `TaskItem`, `Underline`, `Highlight`, `Link`, `Placeholder`):**
+  Bold, italic, underline, strikethrough, text highlight, headings, bullet/numbered
+  lists, interactive Keep-style checklists, blockquotes, wrapped code blocks, and
+  clickable links (`Ctrl/Cmd + Click`).
+- **Word-wrapped titles & content (`react-textarea-autosize` + CSS wrapping):**
+  Long titles, paragraphs, links, and code wrap cleanly across lines inside both
+  cards and the editor without single-line horizontal overflow.
+- **Search highlighting & jump-to-match (`prosemirror-search`):**
+  - Global search highlights matches inside note cards and generates clickable
+    match-context snippets.
+  - Clicking a card or a specific snippet opens the editor with the in-note Find
+    bar active, highlights every occurrence, and **scrolls directly to that
+    exact match** (`1 / N` counter + Prev/Next navigation).
+  - Pressing `Ctrl/Cmd + F` while editing opens the in-note Find bar.
+- **Backward compatibility (`content_html` + `body`):**
+  Existing plain-text notes (`body` with `content_html = ''`) load seamlessly,
+  render safely, and automatically upgrade to rich HTML when edited—while keeping
+  `body` synchronized in plain text for search, backups, and SQL browsing.
 
 ## Where things live
 
 ```
 backend/
-  models/db.js            notes table + indexes (auto-created on startup)
-  routes/notes.js         REST API: CRUD, reorder, empty trash, retention purge
-  tests/notes.test.js     integration tests (node --test tests/notes.test.js)
+  models/db.js                  notes table + safe content_html migration
+  routes/notes.js               REST API: CRUD, plain-text/HTML sync, reorder, trash
+  tests/notes.test.js           integration tests (node --test tests/notes.test.js)
 frontend/src/
-  pages/Notes.js          route target
+  pages/Notes.js                route target
+  setupTests.js                 JSDOM + ProseMirror/TipTap test shims
   components/notes/
-    NotesFeature.js       page container (collections, search, toasts)
-    NotesSidebar.js       Notes / Archive / Trash navigation
-    NotesToolbar.js       search (Ctrl/Cmd+F), grid/list toggle, refresh
-    NotesCanvas.js        masonry grid + list layouts, drag-and-drop
-    NoteCard.js           card (pin, color, archive, trash actions)
-    NoteEditor.js         modal editor with autosave + focus management
-    NoteComposer.js       collapsed “Take a note…” bar
-    NoteColorPicker.js    10-color Keep-inspired palette (dark-theme tuned)
-    useNotes.js           state store: optimistic updates, debounced autosave,
-                          stale-response protection, flush on close/hide/unload
-    notesApi.js           axios API layer (+ keepalive flush on page hide)
-    notesUtils.js         pure helpers (ordering, search, masonry)
-    notesTheme.js         design tokens shared with the app's CSS variables
+    NotesFeature.js             page container (collections, search, jump targets, toasts)
+    NotesSidebar.js             Notes / Archive / Trash navigation
+    NotesToolbar.js             search (Ctrl/Cmd+F), grid/list toggle, refresh
+    NotesCanvas.js              masonry grid + list layouts, drag-and-drop (@dnd-kit)
+    NoteCard.js                 wrapped rich preview card, match highlights, snippet jump chips
+    NoteEditor.js               TipTap modal editor + Find Bar (prosemirror-search) + resize
+    NoteComposer.js             “Take a note…” + quick “New checklist” bar
+    NoteColorPicker.js          10-color Keep-inspired palette (dark-theme tuned)
+    tiptapSearchExtension.js    ProseMirror search extension + occurrence jump & scroll helpers
+    useNotes.js                 optimistic store, 600ms debounced autosave, flush on hide/unload
+    notesApi.js                 axios API layer (+ keepalive flush)
+    notesUtils.js               DOMPurify sanitization, legacy text<->HTML, snippet extraction
+    notesTheme.js               design tokens synced to public/index.html CSS variables
 ```
 
 ## API
@@ -40,43 +57,18 @@ frontend/src/
 | Method | Path                 | Purpose                                    |
 |--------|----------------------|--------------------------------------------|
 | GET    | /api/notes           | All notes for the signed-in user           |
-| POST   | /api/notes           | Create (rejects fully empty notes)         |
-| PUT    | /api/notes/:id       | Partial update; optional `expectedUpdatedAt` for optimistic concurrency (409 on stale) |
+| POST   | /api/notes           | Create (supports `title`, `body`, `contentHtml`; rejects empty notes) |
+| PUT    | /api/notes/:id       | Partial update; optional `expectedUpdatedAt` (409 on stale) |
 | POST   | /api/notes/reorder   | Persist manual order `{ order: [{id, sortOrder, isPinned}] }` |
 | DELETE | /api/notes/trash     | Empty trash                                |
 | DELETE | /api/notes/:id       | Permanently delete one note                |
 
-All operations are scoped to `user_id` from the JWT — users can never see or
-touch another user's notes.
-
-## Persistence details
-
-- Autosave: 600 ms debounce while typing; flushed on editor close, tab hide
-  (`visibilitychange`) and page unload (fetch `keepalive`).
-- New notes are created on first meaningful content — closing an empty draft
-  creates nothing; emptying an existing note deletes it (Keep behavior).
-- Ordering: pinned first, then `sort_order`, newest-edit tiebreak. Drag
-  renumbering is deterministic and persisted server-side.
-- Trash retention: notes trashed more than
-  `TRASH_RETENTION_DAYS` (env var, default **30**) days are purged
-  automatically when notes are loaded.
-
-## Keyboard & accessibility
-
-- Ctrl/Cmd + F focuses the notes search (while on the notes page).
-- Escape closes the editor (changes are saved first).
-- Tab reaches every control; Enter/Space activates; focus returns to the
-  originating card or composer when the editor closes.
-- Drag-and-drop has a keyboard alternative: focus a card's drag handle,
-  press Space to lift, arrows to move, Space to drop.
-- Icon-only buttons have aria-labels and tooltips; the drag pointer listener
-  requires 6 px of travel (touch: 180 ms hold) so clicks and text never
-  trigger drags accidentally.
+All operations are scoped to `user_id` from the JWT.
 
 ## Tests
 
 ```
-# backend (uses a throwaway SQLite db in tmp)
+# backend
 cd backend && node --test tests/notes.test.js
 
 # frontend

@@ -12,10 +12,11 @@ const assert = require('node:assert');
 const http = require('node:http');
 const fs = require('node:fs');
 
-let server, baseUrl, token, token2, noteId;
+let server, baseUrl, token, token2, noteId, db;
 
 before(async () => {
   const app = require('../server');
+  db = require('../models/db').db;
   server = http.createServer(app);
   await new Promise(r => server.listen(0, r));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -74,11 +75,53 @@ test('creates a note with server defaults', async () => {
   noteId = note.id;
   assert.strictEqual(note.title, 'Shopping');
   assert.strictEqual(note.body, 'Milk\nEggs\nBread');
+  assert.strictEqual(note.contentHtml, '');
   assert.strictEqual(note.color, 'default');
   assert.strictEqual(note.isPinned, false);
   assert.strictEqual(note.isArchived, false);
   assert.strictEqual(note.isTrashed, false);
   assert.ok(note.createdAt && note.updatedAt);
+});
+
+test('stores contentHtml and derives plain-text body when omitted', async () => {
+  const res = await api('POST', '/api/notes', {
+    title: 'Rich Note',
+    contentHtml: '<p>Hello <strong>world</strong></p><p>Line two</p>'
+  });
+  assert.strictEqual(res.status, 201);
+  const note = await res.json();
+  assert.strictEqual(note.contentHtml, '<p>Hello <strong>world</strong></p><p>Line two</p>');
+  assert.strictEqual(note.body, 'Hello world\nLine two');
+});
+
+test('maintains backward compatibility with legacy plain-text notes', async () => {
+  const admin = db.prepare('SELECT id FROM users WHERE email = ?').get('admin@duoenterprizes.com');
+  const info = db.prepare(`
+    INSERT INTO notes (user_id, title, body, color)
+    VALUES (?, 'Legacy Title', 'Old line 1\nOld line 2', 'yellow')
+  `).run(admin.id);
+
+  const list = await (await api('GET', '/api/notes')).json();
+  const legacy = list.find(n => n.id === Number(info.lastInsertRowid));
+  assert.ok(legacy);
+  assert.strictEqual(legacy.title, 'Legacy Title');
+  assert.strictEqual(legacy.body, 'Old line 1\nOld line 2');
+  assert.strictEqual(legacy.contentHtml, '');
+  assert.strictEqual(legacy.color, 'yellow');
+
+  // Upgrade to rich HTML
+  const upgraded = await (await api('PUT', `/api/notes/${legacy.id}`, {
+    body: 'Old line 1\nOld line 2\nNew',
+    contentHtml: '<p>Old line 1</p><p>Old line 2</p><p>New</p>'
+  })).json();
+  assert.strictEqual(upgraded.contentHtml, '<p>Old line 1</p><p>Old line 2</p><p>New</p>');
+
+  // Legacy plain-text PUT without contentHtml clears stale HTML so body remains authoritative
+  const legacyPut = await (await api('PUT', `/api/notes/${legacy.id}`, {
+    body: 'Plain overwrite'
+  })).json();
+  assert.strictEqual(legacyPut.body, 'Plain overwrite');
+  assert.strictEqual(legacyPut.contentHtml, '');
 });
 
 test('rejects a completely empty note', async () => {
@@ -134,7 +177,7 @@ test('persists manual reorder', async () => {
   assert.deepStrictEqual(after.map(n => n.id), [...unpinned].reverse().map(n => n.id));
 });
 
-test('archive → appears out of main flow; restore works', async () => {
+test('archive -> appears out of main flow; restore works', async () => {
   const created = await (await api('POST', '/api/notes', { body: 'to archive' })).json();
   await api('PUT', `/api/notes/${created.id}`, { isArchived: true });
   let list = await (await api('GET', '/api/notes')).json();
@@ -144,7 +187,7 @@ test('archive → appears out of main flow; restore works', async () => {
   assert.strictEqual(list.find(n => n.id === created.id).isArchived, false);
 });
 
-test('trash → restore → trash → permanent delete', async () => {
+test('trash -> restore -> trash -> permanent delete', async () => {
   const created = await (await api('POST', '/api/notes', { body: 'doomed note' })).json();
   await api('PUT', `/api/notes/${created.id}`, { isTrashed: true });
   let list = await (await api('GET', '/api/notes')).json();

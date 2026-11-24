@@ -1,6 +1,6 @@
 // Color palette popover (Google Keep-inspired, dark-theme tuned).
 import React, { useEffect, useRef } from 'react';
-import Icon from './icons';
+import { Check } from 'lucide-react';
 import { NOTE_COLORS, COLOR_KEYS, popover } from './notesTheme';
 
 export default function NoteColorPicker({ value, onSelect, onClose, anchorStyle }) {
@@ -24,7 +24,14 @@ export default function NoteColorPicker({ value, onSelect, onClose, anchorStyle 
       ref={ref}
       role="dialog"
       aria-label="Note background color"
-      style={{ ...popover, bottom: 'calc(100% + 6px)', left: anchorStyle || 0, display: 'grid', gridTemplateColumns: 'repeat(5, 30px)', gap: 8 }}
+      style={{
+        ...popover,
+        bottom: 'calc(100% + 6px)',
+        left: anchorStyle || 0,
+        display: 'grid',
+        gridTemplateColumns: 'repeat(5, 30px)',
+        gap: 8,
+      }}
     >
       {COLOR_KEYS.map(key => {
         const c = NOTE_COLORS[key];
@@ -36,16 +43,23 @@ export default function NoteColorPicker({ value, onSelect, onClose, anchorStyle 
             title={c.label}
             aria-label={`${c.label} background${selected ? ' (selected)' : ''}`}
             aria-pressed={selected}
-            onClick={() => onSelect(key)}
+            onClick={(e) => { e.stopPropagation(); onSelect(key); }}
             style={{
-              width: 30, height: 30, borderRadius: '50%',
-              background: c.bg, cursor: 'pointer', position: 'relative',
+              width: 30,
+              height: 30,
+              borderRadius: '50%',
+              background: c.bg,
+              cursor: 'pointer',
+              position: 'relative',
               border: selected ? '2px solid var(--accent)' : '1px solid var(--border2)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: c.chip, transition: 'transform 0.1s',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: c.chip,
+              transition: 'transform 0.1s',
             }}
           >
-            {selected && <Icon name="check" size={14} />}
+            {selected && <Check size={14} strokeWidth={2.5} />}
           </button>
         );
       })}

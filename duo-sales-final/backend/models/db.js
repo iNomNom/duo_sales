@@ -1,9 +1,117 @@
-const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '../duo_sales.db');
-const db = new Database(DB_PATH);
+
+function coerceSqlArg(v) {
+  if (v === undefined) return null;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  return v;
+}
+
+function normalizeSqlArgs(args) {
+  if (args.length === 1 && Array.isArray(args[0])) {
+    return args[0].map(coerceSqlArg);
+  }
+  if (
+    args.length === 1 &&
+    args[0] &&
+    typeof args[0] === 'object' &&
+    !Buffer.isBuffer(args[0]) &&
+    !(args[0] instanceof Uint8Array)
+  ) {
+    const out = {};
+    for (const [k, v] of Object.entries(args[0])) out[k] = coerceSqlArg(v);
+    return [out];
+  }
+  return args.map(coerceSqlArg);
+}
+
+function createNodeSqliteAdapter(dbPath) {
+  const sqlite = require('node:sqlite');
+  const NativeDb = sqlite.Database || sqlite.DatabaseSync;
+  const raw = new NativeDb(dbPath);
+
+  return {
+    exec(sql) {
+      return raw.exec(sql);
+    },
+    pragma(sql, opts) {
+      if (String(sql).includes('=')) {
+        raw.exec(`PRAGMA ${sql}`);
+        return [];
+      }
+      const rows = raw.prepare(`PRAGMA ${sql}`).all().map(r => ({ ...r }));
+      if (opts && opts.simple) {
+        if (!rows.length) return undefined;
+        const first = rows[0];
+        return first[Object.keys(first)[0]];
+      }
+      return rows;
+    },
+    prepare(sql) {
+      const stmt = raw.prepare(sql);
+      if (typeof stmt.setAllowBareNamedParameters === 'function') {
+        stmt.setAllowBareNamedParameters(true);
+      }
+      return {
+        get(...args) {
+          const row = stmt.get(...normalizeSqlArgs(args));
+          return row ? { ...row } : undefined;
+        },
+        all(...args) {
+          return stmt.all(...normalizeSqlArgs(args)).map(r => ({ ...r }));
+        },
+        run(...args) {
+          const res = stmt.run(...normalizeSqlArgs(args));
+          return {
+            changes: Number(res.changes || 0),
+            lastInsertRowid: typeof res.lastInsertRowid === 'bigint'
+              ? Number(res.lastInsertRowid)
+              : res.lastInsertRowid,
+          };
+        },
+      };
+    },
+    transaction(fn) {
+      return (...args) => {
+        if (raw.isTransaction) return fn(...args);
+        raw.exec('BEGIN IMMEDIATE');
+        try {
+          const result = fn(...args);
+          raw.exec('COMMIT');
+          return result;
+        } catch (err) {
+          try { raw.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+      };
+    },
+    close() {
+      return raw.close();
+    },
+  };
+}
+
+function openDatabase(dbPath) {
+  try {
+    const Database = require('better-sqlite3');
+    return new Database(dbPath);
+  } catch (err) {
+    if (err && (err.code === 'ERR_DLOPEN_FAILED' || err.code === 'MODULE_NOT_FOUND')) {
+      try {
+        const adapter = createNodeSqliteAdapter(dbPath);
+        console.warn('better-sqlite3 unavailable; using built-in node:sqlite fallback');
+        return adapter;
+      } catch (fallbackErr) {
+        err.message += ` (node:sqlite fallback also failed: ${fallbackErr.message})`;
+      }
+    }
+    throw err;
+  }
+}
+
+const db = openDatabase(DB_PATH);
 
 // Enable WAL for performance
 db.pragma('journal_mode = WAL');
@@ -110,6 +218,14 @@ legacyAgents.forEach(a => {
     console.warn('Failed reverting legacy agent', a, err.message);
   }
 });
+
+// ── Migration: Add content_html column to notes if it doesn't exist ───────
+const noteColumns = db.prepare("PRAGMA table_info(notes)").all();
+const hasContentHtml = noteColumns.some(col => col.name === 'content_html');
+if (!hasContentHtml) {
+  db.exec("ALTER TABLE notes ADD COLUMN content_html TEXT DEFAULT ''");
+  console.log('Added content_html column to notes table');
+}
 
 // ── Seed admin user if none exists ─────────────────────────────────────────
 const existing = db.prepare('SELECT id FROM users WHERE role = ?').get('admin');

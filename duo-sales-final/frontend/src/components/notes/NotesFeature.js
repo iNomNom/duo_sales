@@ -1,8 +1,9 @@
-// NotesFeature — the Google Keep-style notes page. Owns collection state,
-// derived/search views, editor lifecycle, undo toasts, trash actions and
-// reminder notifications. All persistence flows through the useNotes store.
+// NotesFeature — Google Keep-style rich notes workspace matching the app theme.
+// Owns collection views, search filtering + jump-to-match editor opening,
+// editor modal lifecycle, undo snackbars, and trash retention actions.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import useNotes from './useNotes';
 import NotesSidebar from './NotesSidebar';
 import NotesToolbar from './NotesToolbar';
@@ -10,11 +11,8 @@ import NotesCanvas from './NotesCanvas';
 import NoteComposer from './NoteComposer';
 import NoteEditor from './NoteEditor';
 import NotesEmptyState from './NotesEmptyState';
-import Icon from './icons';
 import { NOTES_STYLES, RADIUS } from './notesTheme';
-import {
-  inCollection, sortNotes, filterNotes, titleOf,
-} from './notesUtils';
+import { inCollection, sortNotes, filterNotes } from './notesUtils';
 
 const TRASH_RETENTION_LABEL = 'Notes in Trash are deleted forever after 30 days';
 
@@ -43,7 +41,7 @@ function Snackbar({ toast, onClose }) {
       aria-live="polite"
       style={{
         position: 'fixed', left: 20, bottom: 20, zIndex: 95,
-        background: '#2c3040', color: '#e8eaf0',
+        background: '#222634', color: 'var(--text)',
         border: '1px solid var(--border2)', borderRadius: 10,
         boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
         padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 16,
@@ -69,7 +67,7 @@ function Snackbar({ toast, onClose }) {
         aria-label="Dismiss"
         style={{ background: 'transparent', border: 'none', color: 'var(--muted)', cursor: 'pointer', display: 'inline-flex', padding: 2 }}
       >
-        <Icon name="close" size={14} />
+        <X size={14} />
       </button>
     </div>,
     document.body
@@ -88,23 +86,19 @@ export default function NotesFeature() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [deferredQuery, setDeferredQuery] = useState('');
-  const [editor, setEditor] = useState(null); // { noteId: number | null }
+  const [editor, setEditor] = useState(null); // { noteId: number | null, initialMode?: string, initialMatch?: object | null }
   const [toast, setToast] = useState(null);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 768px)').matches
   );
 
-  const originRef = useRef(null);       // where the editor was opened from
+  const originRef = useRef(null);
   const searchRef = useRef(null);
   const composerRef = useRef(null);
-  const notifiedRef = useRef(null);
-  const allNotesRef = useRef([]);
 
-  // Persisted prefs
   useEffect(() => { try { localStorage.setItem('duo_notes_view', viewMode); } catch {} }, [viewMode]);
   useEffect(() => { try { localStorage.setItem('duo_notes_sidebar', collapsed ? '1' : '0'); } catch {} }, [collapsed]);
 
-  // Responsive
   useEffect(() => {
     if (!window.matchMedia) return;
     const mq = window.matchMedia('(max-width: 768px)');
@@ -113,7 +107,7 @@ export default function NotesFeature() {
     return () => { mq.removeEventListener ? mq.removeEventListener('change', onChange) : mq.removeListener(onChange); };
   }, []);
 
-  // Debounced search (150ms) — keeps typing smooth on large collections.
+  // Debounced search (150ms)
   useEffect(() => {
     const t = setTimeout(() => setDeferredQuery(query), 150);
     return () => clearTimeout(t);
@@ -124,9 +118,7 @@ export default function NotesFeature() {
   }, []);
   const closeToast = useCallback(() => setToast(null), []);
 
-  // ── Derived collections (single source of truth: store.notes) ──────────────
   const allNotes = useMemo(() => Object.values(store.notes), [store.notes]);
-  allNotesRef.current = allNotes;
 
   const visibleNotes = useMemo(() => {
     const inCol = allNotes.filter(n => inCollection(n, collection));
@@ -192,20 +184,19 @@ export default function NotesFeature() {
     }).catch(() => {});
   }, [store, showToast]);
 
-  // ── Editor lifecycle (focus return + origin tracking) ──────────────────────
-  const openEditor = useCallback((id) => {
+  // ── Editor lifecycle ───────────────────────────────────────────────────────
+  const openEditor = useCallback((id, matchTarget = null) => {
     originRef.current = { type: 'card', id };
-    setEditor({ noteId: id });
+    setEditor({ noteId: id, initialMode: 'note', initialMatch: matchTarget || null });
   }, []);
 
-  const newNote = useCallback(() => {
+  const newNote = useCallback((opts = {}) => {
     originRef.current = { type: 'composer' };
-    setEditor({ noteId: null });
+    setEditor({ noteId: null, initialMode: opts.mode || 'note', initialMatch: null });
   }, []);
 
   const closeEditor = useCallback(() => {
     setEditor(null);
-    // Return focus to where the editor was opened from.
     requestAnimationFrame(() => {
       const origin = originRef.current;
       if (!origin) return;
@@ -218,15 +209,12 @@ export default function NotesFeature() {
     });
   }, []);
 
-  // Surface store errors as toasts.
   useEffect(() => {
     if (store.error) {
       showToast(store.error);
       store.clearError();
     }
   }, [store.error, showToast, store]);
-
-  // ── Ctrl/Cmd+F handled by NotesToolbar (feature-local) ─────────────────────
 
   const handlers = useMemo(() => ({
     onOpen: openEditor,
@@ -241,7 +229,7 @@ export default function NotesFeature() {
   const editingNote = editor
     ? (editor.noteId != null ? store.notes[editor.noteId] : null)
     : null;
-  // If the note vanished (deleted elsewhere) while editing, close.
+
   useEffect(() => {
     if (editor && editor.noteId != null && !store.loading && !store.notes[editor.noteId]) {
       setEditor(null);
@@ -282,11 +270,16 @@ export default function NotesFeature() {
             sidebarOpen={!collapsed}
             onToggleSidebar={() => (isMobile ? setMobileOpen(true) : setCollapsed(c => !c))}
             searchRef={searchRef}
+            editorOpen={!!editor}
           />
 
           {searching && (
-            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span>Showing results for “{deferredQuery.trim()}” in <b style={{ color: 'var(--text)' }}>{collection === 'notes' ? 'Notes' : collection.charAt(0).toUpperCase() + collection.slice(1)}</b></span>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>
+                Showing {visibleNotes.length} {visibleNotes.length === 1 ? 'match' : 'matches'} for “{deferredQuery.trim()}” in{' '}
+                <b style={{ color: 'var(--text)' }}>{collection.charAt(0).toUpperCase() + collection.slice(1)}</b>
+                {' '}— click a match snippet to jump directly to it
+              </span>
               <button
                 type="button"
                 onClick={() => setQuery('')}
@@ -334,7 +327,6 @@ export default function NotesFeature() {
         </div>
       </div>
 
-      {/* Mobile drawer */}
       {isMobile && (
         <NotesSidebar
           collection={collection}
@@ -349,9 +341,11 @@ export default function NotesFeature() {
 
       {editor && (
         <NoteEditor
-          key={editor.noteId == null ? 'new' : `note-${editor.noteId}`}
+          key={editor.noteId == null ? `new-${editor.initialMode || 'note'}` : `note-${editor.noteId}`}
           note={editingNote}
           collection={collection}
+          initialMode={editor.initialMode || 'note'}
+          initialMatch={editor.initialMatch || null}
           store={store}
           onClose={closeEditor}
           onToast={showToast}

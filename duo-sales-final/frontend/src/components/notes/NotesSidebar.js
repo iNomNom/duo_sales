@@ -1,15 +1,15 @@
-// In-page collection navigation (Notes / Reminders / Archive / Trash),
-// Keep-style. Collapses to an icon rail on desktop; drawer on mobile.
+// In-page collection navigation (Notes / Archive / Trash), Keep-style.
 import React from 'react';
-import Icon from './icons';
+import { Archive, Lightbulb, PanelLeftClose, PanelLeftOpen, Trash2, X } from 'lucide-react';
 
 const ITEMS = [
-  { key: 'notes', label: 'Notes', icon: 'lightbulb' },
-  { key: 'archive', label: 'Archive', icon: 'archive' },
-  { key: 'trash', label: 'Trash', icon: 'trash' },
+  { key: 'notes', label: 'Notes', Icon: Lightbulb },
+  { key: 'archive', label: 'Archive', Icon: Archive },
+  { key: 'trash', label: 'Trash', Icon: Trash2 },
 ];
 
 function NavButton({ item, active, collapsed, onSelect, onNavigate }) {
+  const { Icon } = item;
   return (
     <button
       type="button"
@@ -18,11 +18,17 @@ function NavButton({ item, active, collapsed, onSelect, onNavigate }) {
       title={collapsed ? item.label : undefined}
       aria-label={collapsed ? item.label : undefined}
       style={{
-        display: 'flex', alignItems: 'center', gap: 12,
-        width: '100%', padding: collapsed ? '10px 0' : '9px 14px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        width: '100%',
+        padding: collapsed ? '10px 0' : '9px 14px',
         justifyContent: collapsed ? 'center' : 'flex-start',
         borderRadius: '0 999px 999px 0',
-        border: 'none', cursor: 'pointer', fontSize: 13, textAlign: 'left',
+        border: 'none',
+        cursor: 'pointer',
+        fontSize: 13,
+        textAlign: 'left',
         background: active ? 'rgba(79,142,247,0.16)' : 'transparent',
         color: active ? 'var(--accent)' : 'var(--muted)',
         fontWeight: active ? 600 : 400,
@@ -31,7 +37,7 @@ function NavButton({ item, active, collapsed, onSelect, onNavigate }) {
       onMouseEnter={e => { if (!active) e.currentTarget.style.background = 'var(--bg3)'; }}
       onMouseLeave={e => { if (!active) e.currentTarget.style.background = 'transparent'; }}
     >
-      <Icon name={item.icon} size={18} />
+      <Icon size={17} />
       {!collapsed && <span>{item.label}</span>}
     </button>
   );
@@ -41,15 +47,18 @@ export default function NotesSidebar({
   collection, onSelect, collapsed, onToggleCollapse,
   variant = 'desktop', mobileOpen, onCloseMobile,
 }) {
-  // ── Mobile drawer ──────────────────────────────────────────────────────────
   if (variant === 'mobile') {
     if (!mobileOpen) return null;
     return (
       <div
         onMouseDown={(e) => { if (e.target === e.currentTarget) onCloseMobile(); }}
         style={{
-          position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(8,9,13,0.55)',
-          display: 'flex', alignItems: 'stretch',
+          position: 'fixed',
+          inset: 0,
+          zIndex: 80,
+          background: 'rgba(8,9,13,0.55)',
+          display: 'flex',
+          alignItems: 'stretch',
         }}
       >
         <div
@@ -57,7 +66,9 @@ export default function NotesSidebar({
           aria-label="Notes collections"
           className="duo-snackbar"
           style={{
-            width: 220, background: 'var(--bg2)', borderRight: '1px solid var(--border)',
+            width: 220,
+            background: 'var(--bg2)',
+            borderRight: '1px solid var(--border)',
             paddingTop: 14,
           }}
         >
@@ -67,9 +78,16 @@ export default function NotesSidebar({
               type="button"
               onClick={onCloseMobile}
               aria-label="Close menu"
-              style={{ background: 'transparent', border: 'none', color: 'var(--muted)', cursor: 'pointer', display: 'inline-flex', padding: 4 }}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--muted)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                padding: 4,
+              }}
             >
-              <Icon name="close" size={18} />
+              <X size={18} />
             </button>
           </div>
           <nav aria-label="Notes collections">
@@ -89,14 +107,17 @@ export default function NotesSidebar({
     );
   }
 
-  // ── Desktop rail ───────────────────────────────────────────────────────────
   return (
     <nav
       aria-label="Notes collections"
       style={{
-        width: collapsed ? 56 : 200, flexShrink: 0,
-        paddingTop: 8, overflowY: 'auto', overflowX: 'hidden',
-        borderRight: '1px solid var(--border)', background: 'var(--bg2)',
+        width: collapsed ? 56 : 200,
+        flexShrink: 0,
+        paddingTop: 8,
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        borderRight: '1px solid var(--border)',
+        background: 'var(--bg2)',
         transition: 'width 0.18s ease',
       }}
     >
@@ -115,13 +136,21 @@ export default function NotesSidebar({
         aria-label={collapsed ? 'Expand menu labels' : 'Collapse menu to icons'}
         title={collapsed ? 'Expand menu' : 'Collapse menu'}
         style={{
-          marginTop: 10, width: '100%', padding: '8px 0', border: 'none',
-          background: 'transparent', color: 'var(--muted)', cursor: 'pointer',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+          marginTop: 10,
+          width: '100%',
+          padding: '8px 0',
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--muted)',
+          cursor: 'pointer',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 8,
           fontSize: 12,
         }}
       >
-        <Icon name="menu" size={16} />
+        {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         {!collapsed && <span>Hide labels</span>}
       </button>
     </nav>

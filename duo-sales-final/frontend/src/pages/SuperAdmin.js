@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
+import { useAuth } from '../context/AuthContext';
 
 const SUPERADMIN_TOKEN_KEY = 'duo_superadmin_token';
 
@@ -27,6 +29,8 @@ const GridIcon = () => (
 );
 
 export default function SuperAdmin() {
+  const navigate = useNavigate();
+  const { loginWithToken } = useAuth();
   const [secretKey, setSecretKey] = useState('');
   const [authed, setAuthed] = useState(() => !!localStorage.getItem(SUPERADMIN_TOKEN_KEY));
   const [error, setError] = useState('');
@@ -91,6 +95,8 @@ export default function SuperAdmin() {
   const [createForm, setCreateForm] = useState({ name: '', email: '', password: '', role: 'admin' });
   const [createMsg, setCreateMsg] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const [impersonatingId, setImpersonatingId] = useState(null);
+  const [userActionMsg, setUserActionMsg] = useState('');
 
   // Dynamic Focus States for inputs (removes the need for a separate CSS file)
   const [activeFocusField, setActiveFocusField] = useState(null);
@@ -109,7 +115,6 @@ export default function SuperAdmin() {
       const res = await axios.post('/api/superadmin/verify', { secretKey });
       localStorage.setItem(SUPERADMIN_TOKEN_KEY, res.data.token);
       setAuthed(true);
-      axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
     } catch (err) {
       setError(err.response?.data?.error || 'Master Key Verification Aborted.');
     } finally {
@@ -314,6 +319,20 @@ export default function SuperAdmin() {
       setTimeout(() => { setShowCreate(false); setCreateMsg(''); loadData(); }, 1500);
     } catch (err) {
       setCreateMsg(err.response?.data?.error || 'Account persistence mismatch.');
+    }
+  };
+
+  const handleLoginAs = async (usr) => {
+    setImpersonatingId(usr.id);
+    setUserActionMsg('');
+    try {
+      const res = await axios.post(`/api/superadmin/impersonate/${usr.id}`, {}, getAuthHeader());
+      loginWithToken(res.data.token, res.data.user);
+      navigate('/');
+    } catch (err) {
+      setUserActionMsg(err.response?.data?.error || `Failed to sign in as ${usr.name}.`);
+    } finally {
+      setImpersonatingId(null);
     }
   };
 
@@ -929,6 +948,12 @@ export default function SuperAdmin() {
                 )}
               </div>
 
+              {userActionMsg && (
+                <div style={{ backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: '#fca5a5', padding: '10px 14px', borderRadius: '6px', marginBottom: '14px', fontSize: '13px' }}>
+                  {userActionMsg}
+                </div>
+              )}
+
               <div style={{ border: '1px solid #2e2e2e', backgroundColor: '#111111', borderRadius: '8px', overflow: 'hidden' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13.5px' }}>
                   <thead>
@@ -956,7 +981,14 @@ export default function SuperAdmin() {
                         </td>
                         <td style={{ padding: '14px 18px', color: '#999' }}>Day {usr.sales_cycle_start} of month</td>
                         <td style={{ padding: '14px 18px', color: '#666' }}>{usr.created_at ? new Date(usr.created_at).toLocaleDateString() : 'N/A'}</td>
-                        <td style={{ padding: '14px 18px', textAlign: 'right' }}>
+                        <td style={{ padding: '14px 18px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            onClick={() => handleLoginAs(usr)}
+                            disabled={impersonatingId === usr.id}
+                            style={{ ...styles.btnAccent, marginRight: '8px', padding: '6px 10px', fontSize: '12px', opacity: impersonatingId === usr.id ? 0.6 : 1 }}
+                          >
+                            {impersonatingId === usr.id ? 'Logging in...' : 'Login as'}
+                          </button>
                           <button onClick={() => { setPwModal(usr); setNewPw(''); setPwMsg(''); }} style={{ ...styles.btnSecondary, marginRight: '8px', padding: '6px 10px', fontSize: '12px' }}>Reset Password</button>
                           <button onClick={() => setDeleteConfirm(usr)} style={{ backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', color: '#fca5a5', padding: '6px 10px', borderRadius: '4px', fontSize: '12px', cursor: 'pointer' }}>Delete</button>
                         </td>

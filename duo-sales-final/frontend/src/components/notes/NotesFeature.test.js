@@ -1,7 +1,9 @@
-// Integration tests for the notes feature UI (create, edit, collections,
-// search). axios is mocked; the store and components run for real.
+// Integration tests for the upgraded TipTap notes feature UI:
+// create, legacy plain-text compatibility, search highlight + click-to-scroll,
+// collections, pin, trash/undo, and grid/list toggle.
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import NotesFeature from './NotesFeature';
 import axios from 'axios';
 
@@ -12,6 +14,7 @@ const serverNote = (body, id = ++seq) => ({
   id,
   title: body.title || '',
   body: body.body || '',
+  contentHtml: body.contentHtml || '',
   color: body.color || 'default',
   isPinned: !!body.isPinned,
   isArchived: !!body.isArchived,
@@ -41,38 +44,43 @@ beforeEach(() => {
 async function renderNotes() {
   const utils = render(<NotesFeature />);
   await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/notes'));
-  // Let the loaded state settle into the DOM before returning.
   await waitFor(() => expect(utils.container.querySelector('.note-card, [role="status"]')).toBeTruthy());
   return utils;
 }
 
-test('renders the composer and empty state when there are no notes', async () => {
+test('renders the composer (note + checklist) and empty state when there are no notes', async () => {
   await renderNotes();
   expect(screen.getByText('Take a note…')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /new checklist/i })).toBeInTheDocument();
   expect(await screen.findByText('Notes you add appear here')).toBeInTheDocument();
 });
 
-test('creates a note through the editor: close flushes a single POST', async () => {
+test('creates a note through the TipTap editor and flushes a single POST on close', async () => {
+  const user = userEvent.setup();
   await renderNotes();
 
-  fireEvent.click(screen.getByRole('button', { name: /take a note/i }));
+  await user.click(screen.getByRole('button', { name: /take a note/i }));
   const dialog = await screen.findByRole('dialog', { name: /new note/i });
-  expect(dialog).toBeInTheDocument();
 
   const title = within(dialog).getByLabelText('Note title');
-  const body = within(dialog).getByLabelText('Note body');
   fireEvent.change(title, { target: { value: 'Ideas' } });
-  fireEvent.change(body, { target: { value: 'Build a treehouse' } });
 
-  fireEvent.click(within(dialog).getByRole('button', { name: /done/i }));
+  const body = within(dialog).getByLabelText('Note body');
+  const firstPara = body.querySelector('p') || body;
+  await user.click(firstPara);
+  await user.keyboard('Build a treehouse');
+
+  await waitFor(() => expect(body.textContent).toContain('Build a treehouse'));
+
+  await user.click(within(dialog).getByRole('button', { name: /done/i }));
 
   await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
   const [url, payload] = axios.post.mock.calls[0];
   expect(url).toBe('/api/notes');
   expect(payload.title).toBe('Ideas');
-  expect(payload.body).toBe('Build a treehouse');
+  expect(payload.body).toContain('Build a treehouse');
+  expect(payload.contentHtml).toContain('Build a treehouse');
 
-  // The card appears in the canvas
   await waitFor(() => expect(screen.getByText('Build a treehouse')).toBeInTheDocument());
 });
 
@@ -85,22 +93,80 @@ test('closing an untouched empty editor creates nothing', async () => {
   expect(axios.post).not.toHaveBeenCalled();
 });
 
-test('existing notes load, open for editing, and autosave on close', async () => {
+test('backward compatibility: legacy plain-text note opens in TipTap and saves updated rich content', async () => {
+  const user = userEvent.setup();
   axios.get.mockResolvedValue({
-    data: [serverNote({ title: 'Groceries', body: 'milk' }, 7)],
+    data: [serverNote({ title: 'Groceries', body: 'milk\neggs', contentHtml: '' }, 7)],
   });
   await renderNotes();
 
-  fireEvent.click(await screen.findByText('milk'));
+  await user.click(await screen.findByText('milk'));
   const dialog = await screen.findByRole('dialog', { name: /edit note/i });
-  const bodyInput = within(dialog).getByLabelText('Note body');
-  fireEvent.change(bodyInput, { target: { value: 'milk and honey' } });
-  fireEvent.click(within(dialog).getByRole('button', { name: /done/i }));
+  const bodyEl = within(dialog).getByLabelText('Note body');
+  expect(bodyEl.textContent).toContain('milk');
+  expect(bodyEl.textContent).toContain('eggs');
+
+  const lastPara = bodyEl.querySelector('p:last-child') || bodyEl;
+  await user.click(lastPara);
+  // JSDOM's empty Range.getClientRects prevents pointer coordinate hit-testing,
+  // so place the DOM caret explicitly at the end of the paragraph before typing.
+  await act(async () => {
+    const sel = window.getSelection();
+    sel.selectAllChildren(lastPara);
+    sel.collapseToEnd();
+  });
+  await user.keyboard(' and honey');
+
+  await waitFor(() => expect(bodyEl.textContent).toContain('and honey'));
+  await user.click(within(dialog).getByRole('button', { name: /done/i }));
 
   await waitFor(() => expect(axios.put).toHaveBeenCalled());
   const [url, payload] = axios.put.mock.calls[0];
   expect(url).toBe('/api/notes/7');
-  expect(payload.body).toBe('milk and honey');
+  expect(payload.body).toContain('and honey');
+  expect(payload.contentHtml).toContain('and honey');
+});
+
+test('search highlights matches on cards and clicking a match snippet opens & jumps to that occurrence in editor', async () => {
+  const scrollSpy = jest.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+  try {
+    axios.get.mockResolvedValue({
+      data: [
+        serverNote({
+          id: 1,
+          title: 'Long Trip Plan',
+          body: 'First stop alpha\nMiddle section\nSecond stop alpha at the end',
+          contentHtml: '<p>First stop alpha</p><p>Middle section</p><p>Second stop alpha at the end</p>',
+        }, 1),
+        serverNote({ title: 'Work', body: 'email the team', contentHtml: '<p>email the team</p>' }, 2),
+      ],
+    });
+    await renderNotes();
+
+    const input = screen.getByPlaceholderText(/search in notes/i);
+    fireEvent.change(input, { target: { value: 'alpha' } });
+
+    expect(await screen.findByText(/showing 1 match/i)).toBeInTheDocument();
+    expect(screen.getByText('Long Trip Plan')).toBeInTheDocument();
+    expect(screen.queryByText('email the team')).not.toBeInTheDocument();
+
+    const snippets = await screen.findAllByRole('button', { name: /jump to match/i });
+    expect(snippets.length).toBe(2);
+    fireEvent.click(snippets[1]);
+
+    const dialog = await screen.findByRole('dialog', { name: /edit note/i });
+    expect(within(dialog).getByLabelText('Find text in note')).toHaveValue('alpha');
+    expect(await within(dialog).findByText('2 / 2')).toBeInTheDocument();
+
+    await waitFor(() => {
+      const active = dialog.querySelector('.ProseMirror-active-search-match');
+      expect(active).toBeTruthy();
+      expect(active.textContent).toBe('alpha');
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+  } finally {
+    scrollSpy.mockRestore();
+  }
 });
 
 test('collection switching shows the right empty states', async () => {
@@ -111,28 +177,9 @@ test('collection switching shows the right empty states', async () => {
   expect(await screen.findByText('No notes in Trash')).toBeInTheDocument();
 });
 
-test('search filters within the current collection and shows a no-results state', async () => {
-  axios.get.mockResolvedValue({
-    data: [
-      serverNote({ title: 'Groceries', body: 'milk' }, 1),
-      serverNote({ title: 'Work', body: 'email the team' }, 2),
-    ],
-  });
-  await renderNotes();
-
-  const input = screen.getByPlaceholderText(/search in notes/i);
-  fireEvent.change(input, { target: { value: 'milk' } });
-  expect(await screen.findByText(/showing results for/i)).toBeInTheDocument();
-  expect(screen.getByText('Groceries')).toBeInTheDocument();
-  expect(screen.queryByText('email the team')).not.toBeInTheDocument();
-
-  fireEvent.change(input, { target: { value: 'zzz-not-there' } });
-  expect(await screen.findByText(/no notes match/i)).toBeInTheDocument();
-});
-
 test('pin action persists and the Pinned section appears', async () => {
   axios.get.mockResolvedValue({
-    data: [serverNote({ title: 'A', body: 'note a' }, 1)],
+    data: [serverNote({ title: 'A', body: 'note a', contentHtml: '<p>note a</p>' }, 1)],
   });
   await renderNotes();
 
@@ -144,14 +191,13 @@ test('pin action persists and the Pinned section appears', async () => {
 
 test('trash then restore round-trips through the API', async () => {
   axios.get.mockResolvedValue({
-    data: [serverNote({ title: 'Doomed', body: 'bye' }, 5)],
+    data: [serverNote({ title: 'Doomed', body: 'bye', contentHtml: '<p>bye</p>' }, 5)],
   });
   await renderNotes();
 
   fireEvent.click(screen.getByRole('button', { name: /delete note/i }));
   await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/notes/5', expect.objectContaining({ isTrashed: true })));
 
-  // toast offers undo
   const undo = await screen.findByRole('button', { name: /undo/i });
   fireEvent.click(undo);
   await waitFor(() =>
