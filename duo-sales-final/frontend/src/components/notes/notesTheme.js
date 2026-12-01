@@ -341,6 +341,44 @@ export const NOTES_STYLES = `
     background: rgba(79, 142, 247, 0.14);
   }
 
+  /* ── Sync / Draft Clock Indicator & Popover ───────────────────────────── */
+  .duo-notes .duo-sync-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    line-height: 1.4;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+  }
+  .duo-notes .duo-sync-chip--pending {
+    background: rgba(251, 191, 36, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.36);
+    color: #fbbf24;
+  }
+  .duo-notes .duo-sync-chip--pending:hover {
+    background: rgba(251, 191, 36, 0.24);
+    border-color: rgba(251, 191, 36, 0.65);
+  }
+  .duo-notes .duo-sync-chip--saving {
+    background: rgba(79, 142, 247, 0.14);
+    border: 1px solid rgba(79, 142, 247, 0.36);
+    color: var(--accent);
+  }
+  .duo-notes .duo-sync-chip--saving:hover {
+    background: rgba(79, 142, 247, 0.24);
+  }
+  .duo-notes .duo-clock-pulse {
+    animation: duoClockPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes duoClockPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.48; transform: scale(0.92); }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .duo-notes *, .duo-notes *::before, .duo-notes *::after {
       animation-duration: 0.001s !important;

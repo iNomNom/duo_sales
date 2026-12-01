@@ -1,27 +1,32 @@
 // Note card: Google Keep-style card with word-wrapping, rich preview,
 // search match highlighting, clickable "jump to match" snippets, and DnD.
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   Archive,
   ArchiveRestore,
+  Clock,
   GripHorizontal,
   Palette,
+  Pencil,
   Pin,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
+  WifiOff,
 } from 'lucide-react';
 import NoteColorPicker from './NoteColorPicker';
 import {
-  NOTE_COLORS, CARD_TEXT, CARD_MUTED, RADIUS, iconBtn, iconBtnHover,
+  NOTE_COLORS, CARD_TEXT, CARD_MUTED, RADIUS, popover, iconBtn, iconBtnHover,
 } from './notesTheme';
 import {
   extractMatchSnippets,
   formatEdited,
   highlightHtml,
   highlightSegments,
+  isLocalDraftId,
   noteToCardHtml,
 } from './notesUtils';
 
@@ -38,9 +43,131 @@ function HighlightedText({ text, query }) {
   );
 }
 
+function SyncStatusPopover({
+  noteId,
+  isDraft,
+  syncStatus,
+  syncMeta,
+  online,
+  onRetrySync,
+  onOpenNote,
+  onDiscardDraft,
+  onClose,
+}) {
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const onDown = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) onClose();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  const saving = syncStatus === 'saving';
+  const heading = saving
+    ? 'Syncing to server…'
+    : isDraft
+      ? 'Saved locally as draft'
+      : 'Unsynced changes';
+  const detail = saving
+    ? 'Slow connection? Your note is safely stored on this device while it finishes syncing.'
+    : !online
+      ? 'You appear to be offline. This note is saved on your device and will sync automatically once reconnected.'
+      : (syncMeta && syncMeta.error)
+        ? syncMeta.error
+        : 'Saved safely on this device and waiting to sync with the server.';
+
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label="Sync status"
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        ...popover,
+        bottom: 'calc(100% + 6px)',
+        right: 0,
+        width: 248,
+        maxWidth: 'calc(100vw - 40px)',
+        color: CARD_TEXT,
+        cursor: 'default',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 6 }}>
+        {!online ? <WifiOff size={14} style={{ color: '#fbbf24', flexShrink: 0 }} />
+          : <Clock size={14} style={{ color: saving ? 'var(--accent)' : '#fbbf24', flexShrink: 0 }} />}
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{heading}</span>
+      </div>
+      <p style={{ margin: '0 0 10px', fontSize: 11.5, lineHeight: 1.45, color: CARD_MUTED }}>
+        {detail}
+      </p>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        {onRetrySync && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRetrySync(noteId);
+              onClose();
+            }}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 5,
+              padding: '5px 10px', borderRadius: 7, border: 'none',
+              background: 'var(--accent)', color: '#fff',
+              fontSize: 11.5, fontWeight: 600,
+              cursor: saving ? 'not-allowed' : 'pointer',
+              opacity: saving ? 0.6 : 1,
+            }}
+          >
+            <RefreshCw size={12} />
+            {saving ? 'Syncing…' : 'Sync now'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onClose(); onOpenNote && onOpenNote(); }}
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: 4,
+            padding: '5px 9px', borderRadius: 7,
+            border: '1px solid var(--border2)', background: 'transparent',
+            color: CARD_TEXT, fontSize: 11.5, cursor: 'pointer',
+          }}
+        >
+          <Pencil size={11} />
+          Edit
+        </button>
+        {isDraft && onDiscardDraft && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onClose(); onDiscardDraft(noteId); }}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 4,
+              padding: '5px 9px', borderRadius: 7,
+              border: '1px solid rgba(248,113,113,0.35)', background: 'transparent',
+              color: 'var(--red)', fontSize: 11.5, cursor: 'pointer',
+            }}
+          >
+            <Trash2 size={11} />
+            Discard
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function CardShell({
   note, query = '', view = 'grid', collection = 'notes',
+  syncStatus = null, syncMeta = null, online = true,
   onOpen, onPin, onColor, onArchive, onTrash, onRestore, onDeleteForever,
+  onRetrySync, onDiscardDraft,
   setNodeRef, dragAttributes, dragPointerListeners, dragHandleListeners, isDragging,
   interactive = true, style,
 }) {
@@ -48,6 +175,8 @@ export function CardShell({
   const color = NOTE_COLORS[note.color] || NOTE_COLORS.default;
   const title = (note.title || '').trim();
   const draggable = !!dragPointerListeners;
+  const isDraft = isLocalDraftId(note.id) || !!note.isLocalDraft;
+  const showClock = isDraft || syncStatus === 'saving' || syncStatus === 'pending' || syncStatus === 'error';
 
   const previewHtml = useMemo(() => {
     const html = noteToCardHtml(note);
@@ -62,7 +191,7 @@ export function CardShell({
 
   const open = useCallback((e) => {
     if (isDragging) return;
-    if (e && e.target && e.target.closest && e.target.closest('button, a')) return;
+    if (e && e.target && e.target.closest && e.target.closest('button, a, [role="dialog"]')) return;
     if (query && query.trim()) {
       const hasBodyHit = matchInfo.totalBodyMatches > 0;
       onOpen(note.id, {
@@ -230,9 +359,57 @@ export function CardShell({
         </div>
       )}
 
-      {(view === 'list' || previewHtml || title) && (
-        <div style={{ fontSize: 10.5, color: CARD_MUTED, margin: '2px 0 6px' }}>
-          {formatEdited(note.updatedAt)}
+      {(view === 'list' || previewHtml || title || showClock) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            margin: '2px 0 6px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontSize: 10.5, color: CARD_MUTED }}>
+            {formatEdited(note.updatedAt)}
+          </span>
+          {showClock && (
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className={`duo-sync-chip ${syncStatus === 'saving' ? 'duo-sync-chip--saving' : 'duo-sync-chip--pending'}`}
+                aria-label={syncStatus === 'saving' ? 'Syncing note — click for status' : 'Not synced yet — click for sync options'}
+                aria-expanded={menu === 'sync'}
+                title={syncStatus === 'saving' ? 'Saved locally · Syncing to server…' : 'Saved on this device · Not synced yet. Click to sync.'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenu(menu === 'sync' ? null : 'sync');
+                }}
+              >
+                <Clock size={12} className={syncStatus === 'saving' ? 'duo-clock-pulse' : undefined} />
+                <span>
+                  {syncStatus === 'saving'
+                    ? 'Syncing…'
+                    : isDraft
+                      ? 'Draft · Not synced'
+                      : 'Not synced'}
+                </span>
+              </button>
+              {interactive && menu === 'sync' && (
+                <SyncStatusPopover
+                  noteId={note.id}
+                  isDraft={isDraft}
+                  syncStatus={syncStatus}
+                  syncMeta={syncMeta}
+                  online={online}
+                  onRetrySync={onRetrySync}
+                  onOpenNote={() => open()}
+                  onDiscardDraft={onDiscardDraft}
+                  onClose={() => setMenu(null)}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -367,7 +544,10 @@ function areEqual(prev, next) {
     prev.query === next.query &&
     prev.view === next.view &&
     prev.collection === next.collection &&
-    prev.draggable === next.draggable
+    prev.draggable === next.draggable &&
+    prev.syncStatus === next.syncStatus &&
+    prev.syncMeta === next.syncMeta &&
+    prev.online === next.online
   );
 }
 

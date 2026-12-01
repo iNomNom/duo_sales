@@ -30,7 +30,7 @@ function SectionDroppable({ id, children }) {
   );
 }
 
-function MasonryColumns({ ids, notesById, cols, width, query, collection, draggable, handlers }) {
+function MasonryColumns({ ids, notesById, cols, width, query, collection, draggable, syncState, syncMeta, online, handlers }) {
   const colWidth = cols > 1 ? Math.floor((width - GAP * (cols - 1)) / cols) : width;
   const ordered = ids.map(id => notesById[id]).filter(Boolean);
   const columns = splitIntoColumns(ordered, cols, colWidth);
@@ -47,6 +47,9 @@ function MasonryColumns({ ids, notesById, cols, width, query, collection, dragga
               view="grid"
               collection={collection}
               draggable={draggable}
+              syncStatus={syncState[note.id] || null}
+              syncMeta={syncMeta[note.id] || null}
+              online={online}
               {...handlers}
             />
           ))}
@@ -56,7 +59,7 @@ function MasonryColumns({ ids, notesById, cols, width, query, collection, dragga
   );
 }
 
-function ListRows({ ids, notesById, query, collection, draggable, handlers }) {
+function ListRows({ ids, notesById, query, collection, draggable, syncState, syncMeta, online, handlers }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: GAP }}>
       {ids.map(id => {
@@ -70,6 +73,9 @@ function ListRows({ ids, notesById, query, collection, draggable, handlers }) {
             view="list"
             collection={collection}
             draggable={draggable}
+            syncStatus={syncState[note.id] || null}
+            syncMeta={syncMeta[note.id] || null}
+            online={online}
             {...handlers}
           />
         );
@@ -84,6 +90,9 @@ export default function NotesCanvas({
   collection,
   query,
   draggable,
+  syncState = {},
+  syncMeta = {},
+  online = true,
   handlers,
   onCommitOrder,
 }) {
@@ -195,6 +204,9 @@ export default function NotesCanvas({
           query={query}
           collection={collection}
           draggable={draggable}
+          syncState={syncState}
+          syncMeta={syncMeta}
+          online={online}
           handlers={handlers}
         />
       ) : (
@@ -204,6 +216,9 @@ export default function NotesCanvas({
           query={query}
           collection={collection}
           draggable={draggable}
+          syncState={syncState}
+          syncMeta={syncMeta}
+          online={online}
           handlers={handlers}
         />
       )}
@@ -254,6 +269,9 @@ export default function NotesCanvas({
                 query={query}
                 view={view}
                 collection={collection}
+                syncStatus={syncState[drag.activeId] || null}
+                syncMeta={syncMeta[drag.activeId] || null}
+                online={online}
                 interactive={false}
                 {...handlers}
               />

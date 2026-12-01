@@ -212,3 +212,65 @@ test('grid/list toggle persists the choice', async () => {
   fireEvent.click(screen.getByRole('button', { name: /grid view/i }));
   await waitFor(() => expect(localStorage.getItem('duo_notes_view')).toBe('grid'));
 });
+
+test('preserves new draft locally with clock indicator when network fails and syncs interactively later', async () => {
+  const user = userEvent.setup();
+  axios.post.mockRejectedValue(new Error('Network Error'));
+  await renderNotes();
+
+  await user.click(screen.getByRole('button', { name: /take a note/i }));
+  const dialog = await screen.findByRole('dialog', { name: /new note/i });
+  fireEvent.change(within(dialog).getByLabelText('Note title'), { target: { value: 'Offline Draft' } });
+  const body = within(dialog).getByLabelText('Note body');
+  await user.click(body.querySelector('p') || body);
+  await user.keyboard('Saved without internet');
+  await user.click(within(dialog).getByRole('button', { name: /done/i }));
+
+  await waitFor(() => expect(axios.post).toHaveBeenCalled());
+  const callsBeforeRetry = axios.post.mock.calls.length;
+  // Note is not discarded and shows interactive clock badge
+  expect(await screen.findByText('Offline Draft')).toBeInTheDocument();
+  expect(screen.getByText('Saved without internet')).toBeInTheDocument();
+  const clockBtn = await screen.findByRole('button', { name: /not synced yet/i });
+  expect(clockBtn).toHaveTextContent(/draft/i);
+
+  // Click the clock badge to open interactive sync popover, then click "Sync now"
+  axios.post.mockImplementation((url, payload) =>
+    Promise.resolve({ data: serverNote(payload, 501) }));
+  await user.click(clockBtn);
+  const syncPopover = await screen.findByRole('dialog', { name: /sync status/i });
+  await user.click(within(syncPopover).getByRole('button', { name: /sync now/i }));
+
+  await waitFor(() => expect(axios.post.mock.calls.length).toBeGreaterThan(callsBeforeRetry));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /not synced yet/i })).not.toBeInTheDocument());
+  expect(screen.getByText('Offline Draft')).toBeInTheDocument();
+});
+
+test('keeps edits on existing notes when offline and auto-syncs when online event fires', async () => {
+  const user = userEvent.setup();
+  axios.get.mockResolvedValue({
+    data: [serverNote({ title: 'Synced Note', body: 'v1', contentHtml: '<p>v1</p>' }, 9)],
+  });
+  axios.put.mockRejectedValue(new Error('Network Error'));
+  await renderNotes();
+
+  await user.click(await screen.findByText('Synced Note'));
+  const dialog = await screen.findByRole('dialog', { name: /edit note/i });
+  fireEvent.change(within(dialog).getByLabelText('Note title'), { target: { value: 'Synced Note v2' } });
+  await user.click(within(dialog).getByRole('button', { name: /done/i }));
+
+  await waitFor(() => expect(axios.put).toHaveBeenCalled());
+  const putsBeforeOnline = axios.put.mock.calls.length;
+  expect(await screen.findByText('Synced Note v2')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: /not synced yet/i })).toBeInTheDocument();
+
+  // Simulate connection restored
+  axios.put.mockImplementation((url, payload) =>
+    Promise.resolve({ data: serverNote({ title: 'Synced Note v2', ...payload }, 9) }));
+  await act(async () => {
+    window.dispatchEvent(new Event('online'));
+  });
+
+  await waitFor(() => expect(axios.put.mock.calls.length).toBeGreaterThan(putsBeforeOnline));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /not synced yet/i })).not.toBeInTheDocument());
+});

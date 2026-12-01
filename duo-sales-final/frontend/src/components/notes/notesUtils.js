@@ -364,3 +364,21 @@ export function titleOf(note) {
 export function previewOf(note) {
   return getSearchableBody(note);
 }
+
+// ── Local Drafts & Offline Sync Helpers ──────────────────────────────────────
+export const LOCAL_DRAFT_PREFIX = 'draft-';
+
+export function isLocalDraftId(id) {
+  return typeof id === 'string' && id.startsWith(LOCAL_DRAFT_PREFIX);
+}
+
+export function makeLocalDraftId() {
+  return `${LOCAL_DRAFT_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function isRetryableSyncError(err) {
+  if (!err) return true;
+  if (!err.response) return true;
+  const status = err.response.status;
+  return status >= 500 || status === 408 || status === 429;
+}

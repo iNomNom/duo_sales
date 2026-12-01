@@ -14,15 +14,16 @@ import TaskItem from '@tiptap/extension-task-item';
 import Placeholder from '@tiptap/extension-placeholder';
 import TextareaAutosize from 'react-textarea-autosize';
 import {
-  Archive, Bold, ChevronDown, ChevronUp, Code2, Heading2, Highlighter,
+  Archive, Bold, Check, ChevronDown, ChevronUp, Clock, Code2, Heading2, Highlighter,
   Italic, Link as LinkIcon, List, ListOrdered, Palette, Pin, PinOff, Quote,
   Redo2, Search, SquareCheck, Strikethrough, Trash2, Underline as UnderlineIcon,
-  Undo2, Unlink, X,
+  Undo2, Unlink, WifiOff, X,
 } from 'lucide-react';
 import NoteColorPicker from './NoteColorPicker';
 import { NOTE_COLORS, CARD_TEXT, CARD_MUTED, iconBtn, iconBtnHover } from './notesTheme';
 import {
   hasStructuralContent, noteToEditableHtml, sanitizeNoteHtml,
+  isLocalDraftId,
 } from './notesUtils';
 import { SearchHighlightExtension, applyEditorSearch } from './tiptapSearchExtension';
 
@@ -104,6 +105,8 @@ export default function NoteEditor({
   const titleRef = useRef(null);
   const findInputRef = useRef(null);
   const saveTimerRef = useRef(null);
+  const localDraftTimerRef = useRef(null);
+  const closedCleanlyRef = useRef(false);
 
   const initialHtmlRef = useRef(null);
   if (initialHtmlRef.current === null) {
@@ -144,6 +147,15 @@ export default function NoteEditor({
 
   const palette = NOTE_COLORS[color] || NOTE_COLORS.default;
 
+  // Follow draft promotion (local draft-... -> server id) without remounting TipTap
+  useEffect(() => {
+    if (draftId != null && store.promotedIds && store.promotedIds[draftId] != null) {
+      const nextId = store.promotedIds[draftId];
+      setDraftId(nextId);
+      draftRef.current.id = nextId;
+    }
+  }, [draftId, store.promotedIds]);
+
   // Persist dimensions
   useEffect(() => {
     try { localStorage.setItem('duo_notes_editor_width', String(editorWidth)); } catch {}
@@ -151,6 +163,20 @@ export default function NoteEditor({
   useEffect(() => {
     try { localStorage.setItem('duo_notes_editor_height', String(editorHeight)); } catch {}
   }, [editorHeight]);
+
+  const persistWorkingLocally = useCallback(() => {
+    if (closedCleanlyRef.current) return;
+    store.stageWorkingDraft && store.stageWorkingDraft(draftRef.current);
+  }, [store]);
+
+  useEffect(() => {
+    const onPageHide = () => persistWorkingLocally();
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      if (localDraftTimerRef.current) clearTimeout(localDraftTimerRef.current);
+    };
+  }, [persistWorkingLocally]);
 
   const editor = useEditor({
     extensions: [
@@ -187,6 +213,22 @@ export default function NoteEditor({
         'aria-label': 'Note body',
         role: 'textbox',
         'aria-multiline': 'true',
+      },
+      handleDOMEvents: {
+        focus(view) {
+          const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+          if (sel && (sel.rangeCount === 0 || !view.dom.contains(sel.anchorNode))) {
+            const target = view.dom.querySelector('p') || view.dom;
+            try {
+              const range = document.createRange();
+              range.selectNodeContents(target);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            } catch {}
+          }
+          return false;
+        },
       },
       handleClick(_view, _pos, event) {
         // Ctrl/Cmd + Click opens hyperlinks cleanly from inside the editor
@@ -276,6 +318,12 @@ export default function NoteEditor({
   // ── Autosave ───────────────────────────────────────────────────────────────
   const scheduleSave = useCallback((immediate = false) => {
     if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
+    if (!immediate) {
+      if (localDraftTimerRef.current) clearTimeout(localDraftTimerRef.current);
+      localDraftTimerRef.current = setTimeout(() => {
+        persistWorkingLocally();
+      }, 150);
+    }
     const doSave = () => {
       if (editor && !editor.isDestroyed && bodyDirtyRef.current) {
         draftRef.current.contentHtml = sanitizeNoteHtml(editor.getHTML());
@@ -291,14 +339,20 @@ export default function NoteEditor({
         ));
       if (!changed) return;
 
-      const hasContent = d.title.trim() !== '' || d.body.trim() !== '';
-      if (typeof d.id !== 'number' && !hasContent) return;
+      const hasContent = d.title.trim() !== '' || d.body.trim() !== '' || (bodyDirtyRef.current && hasStructuralContent(d.contentHtml));
+      if (d.id == null && !hasContent) return;
 
       store.saveDraft(d, {
-        immediate: true,
-        onCreated: (created) => {
-          setDraftId(created.id);
-          onDraftCreated && onDraftCreated(created);
+        immediate,
+        onCreated: (created, tempId) => {
+          if (created && created.id != null) {
+            setDraftId(created.id);
+            draftRef.current.id = created.id;
+            onDraftCreated && onDraftCreated(created);
+          } else if (tempId) {
+            setDraftId(tempId);
+            draftRef.current.id = tempId;
+          }
         },
       });
       lastSavedRef.current = {
@@ -311,7 +365,7 @@ export default function NoteEditor({
     };
     if (immediate) doSave();
     else saveTimerRef.current = setTimeout(doSave, AUTOSAVE_DELAY);
-  }, [editor, store, onDraftCreated]);
+  }, [editor, store, onDraftCreated, persistWorkingLocally]);
   scheduleSaveRef.current = scheduleSave;
 
   // ── In-note Find helpers ───────────────────────────────────────────────────
@@ -373,7 +427,10 @@ export default function NoteEditor({
 
   // ── Close: flush, discard empty, restore focus ─────────────────────────────
   const close = useCallback(async () => {
+    closedCleanlyRef.current = true;
     if (saveTimerRef.current) { clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
+    if (localDraftTimerRef.current) { clearTimeout(localDraftTimerRef.current); localDraftTimerRef.current = null; }
+    store.clearWorkingDraft && store.clearWorkingDraft();
     if (editor && !editor.isDestroyed) {
       if (bodyDirtyRef.current) {
         draftRef.current.contentHtml = sanitizeNoteHtml(editor.getHTML());
@@ -382,10 +439,17 @@ export default function NoteEditor({
       applyEditorSearch(editor, '', { scroll: false, focusEditor: false });
     }
     const d = draftRef.current;
+    const resolvedId = store.resolveId ? store.resolveId(d.id) : d.id;
     const hasText = d.title.trim() !== '' || d.body.trim() !== '';
-    const hasBlocks = hasStructuralContent(d.contentHtml);
+    const hasBlocks = bodyDirtyRef.current && hasStructuralContent(d.contentHtml);
 
-    if (typeof d.id === 'number' && !hasText && !hasBlocks) {
+    if (isLocalDraftId(resolvedId) && !hasText && !hasBlocks) {
+      store.discardDraft && store.discardDraft(resolvedId);
+      onClose && onClose(null);
+      return;
+    }
+
+    if (typeof resolvedId === 'number' && !hasText && !hasStructuralContent(d.contentHtml)) {
       const prev = store.notes[d.id];
       store.removeNote(d.id).then(ok => {
         if (ok && prev) {
@@ -399,13 +463,12 @@ export default function NoteEditor({
       return;
     }
 
-    if (typeof d.id !== 'number' && !hasText) {
+    if (resolvedId == null && !hasText && !hasBlocks) {
       onClose && onClose(null);
       return;
     }
 
     scheduleSave(true);
-    await store.awaitDraft();
     onClose && onClose({ id: draftRef.current.id });
   }, [editor, store, onClose, onToast, scheduleSave]);
 
@@ -446,25 +509,33 @@ export default function NoteEditor({
   const pickColor = (key) => { setColor(key); setMenu(null); scheduleSave(); };
 
   const trashFromEditor = () => {
+    closedCleanlyRef.current = true;
+    store.clearWorkingDraft && store.clearWorkingDraft();
     const d = draftRef.current;
-    if (typeof d.id !== 'number') { onClose && onClose(null); return; }
-    const prev = store.notes[d.id];
-    onRequestDelete && onRequestDelete(d.id, prev);
+    const resolvedId = store.resolveId ? store.resolveId(d.id) : d.id;
+    if (resolvedId == null) { onClose && onClose(null); return; }
+    const prev = store.notes[resolvedId];
+    onRequestDelete && onRequestDelete(resolvedId, prev);
     onClose && onClose(null);
   };
 
   const archiveFromEditor = () => {
+    closedCleanlyRef.current = true;
+    store.clearWorkingDraft && store.clearWorkingDraft();
     const d = draftRef.current;
-    if (typeof d.id !== 'number') { onClose && onClose(null); return; }
+    const resolvedId = store.resolveId ? store.resolveId(d.id) : d.id;
+    if (resolvedId == null) { onClose && onClose(null); return; }
     scheduleSave(true);
-    store.awaitDraft().then(() => {
-      store.mutateNote(d.id, { isArchived: true });
+    Promise.resolve().then(() => {
+      const targetId = store.resolveId ? store.resolveId(draftRef.current.id) : resolvedId;
+      if (targetId == null) return;
+      store.mutateNote(targetId, { isArchived: true });
       onToast && onToast('Note archived', {
         action: 'Undo',
-        onAction: () => store.mutateNote(d.id, { isArchived: false }).catch(() => {}),
+        onAction: () => store.mutateNote(targetId, { isArchived: false }).catch(() => {}),
       });
     });
-    onClose && onClose({ id: d.id });
+    onClose && onClose({ id: resolvedId });
   };
 
   const openLinkMenu = () => {
@@ -517,7 +588,10 @@ export default function NoteEditor({
     document.addEventListener('mouseup', handleMouseUp);
   }, [editorWidth, editorHeight]);
 
-  const saveState = typeof draftId === 'number' ? store.saveState[draftId] : null;
+  const resolvedDraftId = store.resolveId ? store.resolveId(draftId) : draftId;
+  const saveState = resolvedDraftId != null ? store.saveState[resolvedDraftId] : null;
+  const isDraftLocal = isLocalDraftId(resolvedDraftId);
+  const online = store.online !== false;
   const titleHasMatch = Boolean(findOpen && findQuery.trim() && title.toLowerCase().includes(findQuery.trim().toLowerCase()));
 
   return createPortal(
@@ -916,11 +990,46 @@ export default function NoteEditor({
 
           <div style={{ flex: 1 }} />
 
-          <span aria-live="polite" style={{ fontSize: 11, color: CARD_MUTED, marginRight: 10 }}>
-            {saveState === 'saving' ? 'Saving…'
-              : saveState === 'error' ? 'Offline — retrying soon'
-              : saveState === 'saved' ? 'Saved' : ''}
-          </span>
+          {(saveState === 'saving' || saveState === 'pending' || saveState === 'error' || isDraftLocal) ? (
+            <button
+              type="button"
+              onClick={() => {
+                scheduleSave(true);
+                store.syncAll && store.syncAll();
+              }}
+              aria-live="polite"
+              title={
+                !online
+                  ? 'Offline — saved safely on this device'
+                  : 'Saved locally — click to sync now'
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                marginRight: 10,
+                padding: '4px 9px',
+                borderRadius: 999,
+                border: `1px solid ${saveState === 'saving' ? 'rgba(79,142,247,0.4)' : 'rgba(251,191,36,0.4)'}`,
+                background: saveState === 'saving' ? 'rgba(79,142,247,0.12)' : 'rgba(251,191,36,0.12)',
+                color: saveState === 'saving' ? 'var(--accent)' : '#fbbf24',
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {!online ? <WifiOff size={12} /> : <Clock size={12} className={saveState === 'saving' ? 'duo-clock-pulse' : undefined} />}
+              <span>
+                {saveState === 'saving' ? 'Syncing…'
+                  : !online ? 'Offline · Saved locally'
+                  : 'Not synced · Retry'}
+              </span>
+            </button>
+          ) : saveState === 'saved' ? (
+            <span aria-live="polite" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: CARD_MUTED, marginRight: 10 }}>
+              <Check size={12} /> Saved
+            </span>
+          ) : null}
 
           <button
             type="button"

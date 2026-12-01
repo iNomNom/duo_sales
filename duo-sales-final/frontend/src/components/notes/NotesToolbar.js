@@ -1,6 +1,6 @@
 // Notes toolbar: search (Ctrl/Cmd+F when editor is closed), grid/list toggle, refresh.
 import React, { useEffect, useRef, useState } from 'react';
-import { LayoutGrid, List, Menu, RefreshCw, Search, X } from 'lucide-react';
+import { Clock, LayoutGrid, List, Menu, RefreshCw, Search, WifiOff, X } from 'lucide-react';
 import { CARD_MUTED, RADIUS } from './notesTheme';
 import { collectionLabel } from './NotesEmptyState';
 
@@ -15,6 +15,10 @@ export default function NotesToolbar({
   onToggleSidebar,
   searchRef,
   editorOpen = false,
+  pendingCount = 0,
+  syncingCount = 0,
+  online = true,
+  onSyncAll,
 }) {
   const localRef = useRef(null);
   const inputRef = searchRef || localRef;
@@ -135,6 +139,43 @@ export default function NotesToolbar({
           </span>
         ) : ''}
       </span>
+
+      {(pendingCount > 0 || !online) && (
+        <button
+          type="button"
+          onClick={() => onSyncAll && onSyncAll()}
+          aria-label={
+            !online
+              ? `Offline — ${pendingCount} ${pendingCount === 1 ? 'note' : 'notes'} saved locally`
+              : `${pendingCount} ${pendingCount === 1 ? 'note' : 'notes'} waiting to sync — click to sync now`
+          }
+          title={!online ? 'Saved locally on this device. Will sync automatically when online.' : 'Click to sync unsaved notes now'}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            height: 32,
+            padding: '0 10px',
+            borderRadius: 999,
+            border: `1px solid ${syncingCount > 0 ? 'rgba(79,142,247,0.45)' : 'rgba(251,191,36,0.42)'}`,
+            background: syncingCount > 0 ? 'rgba(79,142,247,0.14)' : 'rgba(251,191,36,0.13)',
+            color: syncingCount > 0 ? 'var(--accent)' : '#fbbf24',
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {!online ? <WifiOff size={13} /> : <Clock size={13} className={syncingCount > 0 ? 'duo-clock-pulse' : undefined} />}
+          <span>
+            {!online
+              ? (pendingCount > 0 ? `Offline · ${pendingCount} saved` : 'Offline')
+              : syncingCount > 0
+                ? `Syncing ${pendingCount}…`
+                : `${pendingCount} not synced · Sync now`}
+          </span>
+        </button>
+      )}
 
       {/* View toggle */}
       <div

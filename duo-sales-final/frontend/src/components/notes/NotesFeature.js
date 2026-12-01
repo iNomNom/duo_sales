@@ -12,7 +12,7 @@ import NoteComposer from './NoteComposer';
 import NoteEditor from './NoteEditor';
 import NotesEmptyState from './NotesEmptyState';
 import { NOTES_STYLES, RADIUS } from './notesTheme';
-import { inCollection, sortNotes, filterNotes } from './notesUtils';
+import { inCollection, sortNotes, filterNotes, isLocalDraftId } from './notesUtils';
 
 const TRASH_RETENTION_LABEL = 'Notes in Trash are deleted forever after 30 days';
 
@@ -184,15 +184,57 @@ export default function NotesFeature() {
     }).catch(() => {});
   }, [store, showToast]);
 
+  const handleRetrySync = useCallback(async (id) => {
+    const res = await store.retryNoteSync(id);
+    if (res && res.offline) {
+      showToast('Offline — note saved locally and will sync when back online');
+    } else if (res && res.ok) {
+      showToast('Note synced');
+    } else {
+      showToast('Still unable to reach server — your draft is safe locally');
+    }
+  }, [store, showToast]);
+
+  const handleSyncAll = useCallback(async () => {
+    const res = await store.syncAll();
+    if (res && res.offline) {
+      showToast('You are offline — drafts stay safely saved on this device');
+    } else if (res && res.remaining === 0) {
+      showToast(res.synced > 0 ? 'All notes synced' : 'Everything is up to date');
+    } else if (res && res.synced > 0) {
+      showToast(`Synced ${res.synced} ${res.synced === 1 ? 'note' : 'notes'} (${res.remaining} still pending)`);
+    } else {
+      showToast('Waiting for connection — notes stay safely saved locally');
+    }
+  }, [store, showToast]);
+
+  const handleDiscardDraft = useCallback((id) => {
+    if (store.discardDraft(id)) showToast('Draft discarded');
+  }, [store, showToast]);
+
+  const { pendingCount, syncingCount } = useMemo(() => {
+    let pending = 0;
+    let syncing = 0;
+    Object.values(store.notes).forEach(n => {
+      const st = store.saveState[n.id];
+      const isDraft = isLocalDraftId(n.id) || !!n.isLocalDraft;
+      if (st === 'saving') { pending += 1; syncing += 1; }
+      else if (st === 'pending' || st === 'error' || isDraft) { pending += 1; }
+    });
+    return { pendingCount: pending, syncingCount: syncing };
+  }, [store.notes, store.saveState]);
+
   // ── Editor lifecycle ───────────────────────────────────────────────────────
   const openEditor = useCallback((id, matchTarget = null) => {
-    originRef.current = { type: 'card', id };
-    setEditor({ noteId: id, initialMode: 'note', initialMatch: matchTarget || null });
-  }, []);
+    const resolvedId = store.resolveId(id);
+    originRef.current = { type: 'card', id: resolvedId };
+    setEditor({ noteId: resolvedId, sessionKey: `note-${resolvedId}`, initialMode: 'note', initialMatch: matchTarget || null });
+  }, [store]);
 
   const newNote = useCallback((opts = {}) => {
     originRef.current = { type: 'composer' };
-    setEditor({ noteId: null, initialMode: opts.mode || 'note', initialMatch: null });
+    const mode = opts.mode || 'note';
+    setEditor({ noteId: null, sessionKey: `new-${mode}-${Date.now()}`, initialMode: mode, initialMatch: null });
   }, []);
 
   const closeEditor = useCallback(() => {
@@ -224,17 +266,20 @@ export default function NotesFeature() {
     onTrash: trashNote,
     onRestore: restoreNote,
     onDeleteForever: deleteForever,
-  }), [openEditor, pinNote, colorNote, archiveNote, trashNote, restoreNote, deleteForever]);
+    onRetrySync: handleRetrySync,
+    onDiscardDraft: handleDiscardDraft,
+  }), [openEditor, pinNote, colorNote, archiveNote, trashNote, restoreNote, deleteForever, handleRetrySync, handleDiscardDraft]);
 
+  const resolvedEditingId = editor && editor.noteId != null ? store.resolveId(editor.noteId) : null;
   const editingNote = editor
-    ? (editor.noteId != null ? store.notes[editor.noteId] : null)
+    ? (resolvedEditingId != null ? store.notes[resolvedEditingId] : null)
     : null;
 
   useEffect(() => {
-    if (editor && editor.noteId != null && !store.loading && !store.notes[editor.noteId]) {
+    if (editor && resolvedEditingId != null && !store.loading && !store.notes[resolvedEditingId]) {
       setEditor(null);
     }
-  }, [editor, store.notes, store.loading]);
+  }, [editor, resolvedEditingId, store.notes, store.loading]);
 
   const contentMax = 1080;
 
@@ -265,12 +310,16 @@ export default function NotesFeature() {
             onQueryChange={setQuery}
             view={{ mode: viewMode, collection }}
             onViewChange={(mode) => setViewMode(mode)}
-            onRefresh={() => store.load()}
+            onRefresh={() => { store.syncAll(); store.load(); }}
             refreshing={store.loading && allNotes.length === 0}
             sidebarOpen={!collapsed}
             onToggleSidebar={() => (isMobile ? setMobileOpen(true) : setCollapsed(c => !c))}
             searchRef={searchRef}
             editorOpen={!!editor}
+            pendingCount={pendingCount}
+            syncingCount={syncingCount}
+            online={store.online}
+            onSyncAll={handleSyncAll}
           />
 
           {searching && (
@@ -320,6 +369,9 @@ export default function NotesFeature() {
               collection={collection}
               query={deferredQuery.trim()}
               draggable={collection === 'notes' && !searching}
+              syncState={store.saveState}
+              syncMeta={store.syncMeta}
+              online={store.online}
               handlers={handlers}
               onCommitOrder={(pinnedIds, otherIds) => store.commitOrder(pinnedIds, otherIds)}
             />
@@ -341,7 +393,7 @@ export default function NotesFeature() {
 
       {editor && (
         <NoteEditor
-          key={editor.noteId == null ? `new-${editor.initialMode || 'note'}` : `note-${editor.noteId}`}
+          key={editor.sessionKey || (editor.noteId == null ? `new-${editor.initialMode || 'note'}` : `note-${editor.noteId}`)}
           note={editingNote}
           collection={collection}
           initialMode={editor.initialMode || 'note'}
