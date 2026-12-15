@@ -25,7 +25,7 @@ import {
   hasStructuralContent, noteToEditableHtml, sanitizeNoteHtml,
   isLocalDraftId,
 } from './notesUtils';
-import { SearchHighlightExtension, applyEditorSearch } from './tiptapSearchExtension';
+import { SearchHighlightExtension, applyEditorSearch, getEditorSearchMeta, selectMatchAtIndex } from './tiptapSearchExtension';
 
 const AUTOSAVE_DELAY = 600;
 const CHECKLIST_TEMPLATE = '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>';
@@ -142,8 +142,6 @@ export default function NoteEditor({
   findOpenRef.current = findOpen;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
-  const activeIndexRef = useRef(matchMeta.activeIndex);
-  activeIndexRef.current = matchMeta.activeIndex;
 
   const palette = NOTE_COLORS[color] || NOTE_COLORS.default;
 
@@ -218,11 +216,21 @@ export default function NoteEditor({
         focus(view) {
           const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
           if (sel && (sel.rangeCount === 0 || !view.dom.contains(sel.anchorNode))) {
-            const target = view.dom.querySelector('p') || view.dom;
             try {
+              const head = view.state?.selection?.head;
+              const resolved = typeof head === 'number' ? view.domAtPos(head) : null;
               const range = document.createRange();
-              range.selectNodeContents(target);
-              range.collapse(true);
+              if (resolved && resolved.node && view.dom.contains(resolved.node)) {
+                const off = resolved.node.nodeType === 3
+                  ? Math.min(resolved.offset, (resolved.node.nodeValue || '').length)
+                  : Math.min(resolved.offset, resolved.node.childNodes.length);
+                range.setStart(resolved.node, off);
+                range.collapse(true);
+              } else {
+                const target = view.dom.querySelector('p') || view.dom;
+                range.selectNodeContents(target);
+                range.collapse(true);
+              }
               sel.removeAllRanges();
               sel.addRange(range);
             } catch {}
@@ -251,12 +259,12 @@ export default function NoteEditor({
       scheduleSaveRef.current && scheduleSaveRef.current();
 
       if (findOpenRef.current && findQueryRef.current.trim()) {
-        const res = applyEditorSearch(ed, findQueryRef.current, {
-          activeIndex: activeIndexRef.current,
-          scroll: false,
-          focusEditor: false,
-        });
-        setMatchMeta({ total: res.total, activeIndex: res.activeIndex });
+        const res = getEditorSearchMeta(ed);
+        setMatchMeta(prev => (
+          prev.total === res.total && prev.activeIndex === res.activeIndex
+            ? prev
+            : { total: res.total, activeIndex: res.activeIndex }
+        ));
       }
     },
   });
@@ -403,9 +411,9 @@ export default function NoteEditor({
     if (!editor || editor.isDestroyed || !findQuery.trim()) return;
     const total = matchMeta.total;
     if (total <= 0) return;
-    const nextIdx = (matchMeta.activeIndex + delta + total) % total;
-    const res = applyEditorSearch(editor, findQuery, {
-      activeIndex: nextIdx,
+    const current = matchMeta.activeIndex < 0 ? (delta > 0 ? -1 : 0) : matchMeta.activeIndex;
+    const nextIdx = (current + delta + total) % total;
+    const res = selectMatchAtIndex(editor, nextIdx, {
       scroll: true,
       focusEditor: false,
     });

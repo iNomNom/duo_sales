@@ -274,3 +274,85 @@ test('keeps edits on existing notes when offline and auto-syncs when online even
   await waitFor(() => expect(axios.put.mock.calls.length).toBeGreaterThan(putsBeforeOnline));
   await waitFor(() => expect(screen.queryByRole('button', { name: /not synced yet/i })).not.toBeInTheDocument());
 });
+test('typing in a searched note does not select or replace the searched text', async () => {
+  const scrollSpy = jest.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+  try {
+    const user = userEvent.setup();
+    axios.get.mockResolvedValue({
+      data: [
+        serverNote({
+          id: 11,
+          title: 'Meeting Notes',
+          body: 'First alpha and second alpha end',
+          contentHtml: '<p>First alpha and second alpha end</p>',
+        }, 11),
+      ],
+    });
+    await renderNotes();
+
+    const input = screen.getByPlaceholderText(/search in notes/i);
+    fireEvent.change(input, { target: { value: 'alpha' } });
+    expect(await screen.findByText(/showing 1 match/i)).toBeInTheDocument();
+    await user.click(await screen.findByText('Meeting Notes'));
+    const dialog = await screen.findByRole('dialog', { name: /edit note/i });
+    expect(within(dialog).getByLabelText('Find text in note')).toHaveValue('alpha');
+    expect(await within(dialog).findByText('1 / 2')).toBeInTheDocument();
+
+    const bodyEl = within(dialog).getByLabelText('Note body');
+    const para = bodyEl.querySelector('p') || bodyEl;
+    await user.click(para);
+    await act(async () => {
+      const sel = window.getSelection();
+      sel.selectAllChildren(para);
+      sel.collapseToEnd();
+    });
+
+    await user.keyboard(' extra words and alpha');
+
+    await waitFor(() => {
+      expect(bodyEl.textContent).toBe('First alpha and second alpha end extra words and alpha');
+    });
+    expect(await within(dialog).findByText('1 / 3')).toBeInTheDocument();
+    expect(window.getSelection().isCollapsed).toBe(true);
+  } finally {
+    scrollSpy.mockRestore();
+  }
+});
+
+test('navigating matches and closing find bar keeps collapsed caret so typing does not overwrite match', async () => {
+  const scrollSpy = jest.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+  try {
+    const user = userEvent.setup();
+    axios.get.mockResolvedValue({
+      data: [
+        serverNote({
+          id: 12,
+          title: 'Trip',
+          body: 'Stop alpha one and alpha two',
+          contentHtml: '<p>Stop alpha one and alpha two</p>',
+        }, 12),
+      ],
+    });
+    await renderNotes();
+
+    await user.click(await screen.findByText('Trip'));
+    const dialog = await screen.findByRole('dialog', { name: /edit note/i });
+    await user.click(within(dialog).getByRole('button', { name: /find in note/i }));
+    const findInput = within(dialog).getByLabelText('Find text in note');
+    await user.type(findInput, 'alpha');
+    expect(await within(dialog).findByText('1 / 2')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /next match/i }));
+    expect(await within(dialog).findByText('2 / 2')).toBeInTheDocument();
+
+    const bodyEl = within(dialog).getByLabelText('Note body');
+    await user.click(within(dialog).getByRole('button', { name: /close find bar/i }));
+    await waitFor(() => expect(bodyEl).toHaveFocus());
+    await user.keyboard('!');
+    await waitFor(() => {
+      expect(bodyEl.textContent).toBe('Stop alpha one and alpha! two');
+    });
+  } finally {
+    scrollSpy.mockRestore();
+  }
+});
