@@ -3,6 +3,7 @@
 // Uses an isolated temp SQLite database and the real Express app.
 require('dotenv').config();
 
+process.env.DB_CLIENT = 'sqlite';
 process.env.DB_PATH = require('os').tmpdir() + `/duo_notes_test_${Date.now()}.db`;
 process.env.JWT_SECRET = 'test_secret';
 process.env.TRASH_RETENTION_DAYS = '30';
@@ -12,11 +13,12 @@ const assert = require('node:assert');
 const http = require('node:http');
 const fs = require('node:fs');
 
-let server, baseUrl, token, token2, noteId, db;
+let server, baseUrl, token, refreshToken, token2, noteId, db;
 
 before(async () => {
   const app = require('../server');
   db = require('../models/db').db;
+  await db.init();
   server = http.createServer(app);
   await new Promise(r => server.listen(0, r));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -28,7 +30,9 @@ before(async () => {
       body: JSON.stringify({ email, password })
     });
     assert.strictEqual(res.status, 200, `login failed for ${email}`);
-    return (await res.json()).token;
+    const data = await res.json();
+    refreshToken = data.refreshToken;
+    return data.token;
   };
   token = await login('admin@duoenterprizes.com', 'admin123');
 
@@ -95,11 +99,11 @@ test('stores contentHtml and derives plain-text body when omitted', async () => 
 });
 
 test('maintains backward compatibility with legacy plain-text notes', async () => {
-  const admin = db.prepare('SELECT id FROM users WHERE email = ?').get('admin@duoenterprizes.com');
-  const info = db.prepare(`
+  const admin = await db.get('SELECT id FROM users WHERE email = ?', 'admin@duoenterprizes.com');
+  const info = await db.run(`
     INSERT INTO notes (user_id, title, body, color)
     VALUES (?, 'Legacy Title', 'Old line 1\nOld line 2', 'yellow')
-  `).run(admin.id);
+  `, admin.id);
 
   const list = await (await api('GET', '/api/notes')).json();
   const legacy = list.find(n => n.id === Number(info.lastInsertRowid));
@@ -225,4 +229,52 @@ test('notes are isolated per user', async () => {
 test('validates input sizes', async () => {
   const res = await api('POST', '/api/notes', { body: 'x'.repeat(100001) });
   assert.strictEqual(res.status, 400);
+});
+
+test('refreshes an access token and rejects an invalid refresh token', async () => {
+  assert.ok(refreshToken);
+  const refreshRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken }),
+  });
+  assert.strictEqual(refreshRes.status, 200);
+  const refreshed = await refreshRes.json();
+  assert.ok(refreshed.token);
+  assert.ok(refreshed.refreshToken);
+  refreshToken = refreshed.refreshToken;
+
+  const invalidRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: 'invalid-token' }),
+  });
+  assert.strictEqual(invalidRes.status, 401);
+});
+
+test('admin backup download & superadmin restore-db round-trips full database', async () => {
+  await api('POST', '/api/sales', { date: '2026-06-01', agent_name: 'Admin', carrier_name: 'Test Carrier', amount: 1500 });
+  const dl = await fetch(`${baseUrl}/api/backup/download`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.strictEqual(dl.status, 200);
+  const buf = Buffer.from(await dl.arrayBuffer());
+  assert.strictEqual(buf.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+
+  const vRes = await fetch(`${baseUrl}/api/superadmin/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secretKey: 'Nomi@Nice1' }),
+  });
+  assert.strictEqual(vRes.status, 200);
+  const saToken = (await vRes.json()).token;
+
+  const rst = await fetch(`${baseUrl}/api/superadmin/restore-db`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'Authorization': `Bearer ${saToken}` },
+    body: buf,
+  });
+  assert.strictEqual(rst.status, 200);
+  const body = await rst.json();
+  assert.ok(body.counts.users >= 1);
+  assert.ok(body.counts.sales >= 1);
+  assert.ok(body.counts.notes >= 1);
 });

@@ -1,14 +1,22 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 // Database init
-const db = require('./models/db');
+const { db } = require('./models/db');
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await db.init();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Routes
 app.use('/api/auth', require('./routes/auth'));
@@ -29,9 +37,21 @@ app.get('*', (req, res) => {
   }
 });
 
+app.use((err, _req, res, _next) => {
+  console.error('API error:', err);
+  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+});
+
 const PORT = process.env.PORT || 5000;
 if (require.main === module) {
-  app.listen(PORT, () => console.log(`Duo Sales server running on port ${PORT}`));
+  db.init()
+    .then(() => {
+      app.listen(PORT, () => console.log(`Duo Sales server running on port ${PORT} (${db.isPostgres ? 'Supabase/Postgres' : 'SQLite'})`));
+    })
+    .catch((err) => {
+      console.error('Database init failed:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = app;

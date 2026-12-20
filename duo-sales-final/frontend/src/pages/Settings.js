@@ -98,7 +98,7 @@ const downloadBackup = async () => {
       {isAdminOrManager && (
         <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 24, marginBottom: 16 }}>
           <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 8 }}>Database Backup</div>
-          <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 16, lineHeight: 1.7 }}>Download a complete copy of your SQLite database file. This includes all sales, users, and notifications data. Keep this file safe as your full data backup.</p>
+          <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 16, lineHeight: 1.7 }}>Download a complete portable backup snapshot (.db) of your database. This includes all sales, users, notes, and notifications data. Keep this file safe as your full data backup.</p>
           {backupMsg && <div style={{
             background: backupMsg.includes('fail') || backupMsg.includes('error') ? 'rgba(248,113,113,0.1)' : 'rgba(52,211,153,0.1)',
             border: `1px solid ${backupMsg.includes('fail') || backupMsg.includes('error') ? 'rgba(248,113,113,0.3)' : 'rgba(52,211,153,0.3)'}`,

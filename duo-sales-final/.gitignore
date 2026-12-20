@@ -15,14 +15,6 @@ coverage/
 .nuxt/
 .vite/
 
-### Local environment
-.env
-.env.*.local
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
 ### Database files
 duo_sales.db
 backend/duo_sales.db
